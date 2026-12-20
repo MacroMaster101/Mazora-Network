@@ -112,6 +112,11 @@ async function migrate(url: string): Promise<void> {
   }
 }
 
+/** Random each run; the fixed characters meet the password rules in config.toml. */
+function newSamplePassword(): string {
+  return ["A", "a", "1", "!", randomBytes(12).toString("hex")].join("");
+}
+
 /** The catalogue, the rulebook and one account of each kind, added once. */
 async function addSamples(local: Stack): Promise<void> {
   const file = `${FOLDER}/accounts.txt`;
@@ -125,7 +130,7 @@ async function addSamples(local: Stack): Promise<void> {
   try {
     for (const [username, role] of [["OwnerAlex", "owner"], ["StaffAlex", "moderator"], ["Steve_42", "member"]] as const) {
       const email = `${username.toLowerCase()}@example.com`;
-      const password = `Aa1!${randomBytes(12).toString("hex")}`;
+      const password = newSamplePassword();
       const { data, error } = await admin.auth.admin.createUser({
         email, password, email_confirm: true, app_metadata: { role }, user_metadata: { username, display_name: username },
       });
