@@ -21,13 +21,15 @@ test("a staff rank is refused for an unconfirmed account that is not a staff inv
     const at = action.indexOf(gate);
     assert.ok(at > 0 && at < guard, `${gate} runs before the guard`);
   }
-  for (const write of ["updateUserById(", "db.update(", "db.insert("]) {
+  for (const write of ["updateUserById(", "applyRoleChange("]) {
     const at = action.indexOf(write);
     assert.ok(at > guard, `${write} runs after the guard`);
   }
 
-  // Reuses the already-loaded target rather than a second lookup.
-  assert.equal(action.split("getUserById(").length - 1, 1);
+  // The guard reuses the already-loaded target; the second lookup is the one
+  // applyRoleChange reads the stored role back with.
+  assert.equal(action.slice(0, guard).split("getUserById(").length - 1, 1);
+  assert.equal(action.split("getUserById(").length - 1, 2);
 });
 
 test("the pending-invite check is shared, not duplicated", () => {

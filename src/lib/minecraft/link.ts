@@ -1,5 +1,8 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { eq } from "drizzle-orm";
+import { getDb, schema } from "@/lib/db/client";
+import { lockProfile } from "@/lib/storage/profile-files";
 
 /** Premium names are 3–16 of [A-Za-z0-9_]; cracked/TLauncher clients use the same rule. */
 export const IGN_PATTERN = /^[a-zA-Z0-9_]{3,16}$/;
@@ -62,8 +65,10 @@ export interface LinkedIgn {
   ok: boolean;
   avatarUrl: string;
   uuid: string;
-  /** Existing minecraft_accounts row id, or null when a new row was inserted. */
+  /** The minecraft_accounts row id, or null when nothing was saved. */
   linkId: string | null;
+  /** The picture the profile had before, for its file to be cleaned up. */
+  previousAvatarUrl: string | null;
 }
 
 /**
@@ -72,53 +77,46 @@ export interface LinkedIgn {
  * head avatar. Availability must be vetted separately (see ignAvailability) —
  * this performs the writes and reports whether they landed.
  *
- * Deliberately does NOT touch auth metadata: that requires the user's own
- * session, which the registration path (a not-yet-signed-in user) does not
- * have. Callers with a session update metadata themselves afterwards.
+ * One transaction, with the profile row locked first. They were two separate
+ * requests, so a refused handle left the link already moved to the new name,
+ * and two changes at once could leave each half from a different one.
+ *
+ * Deliberately does NOT touch auth metadata: callers do that afterwards with
+ * syncProfileMetadata, since not every one has the user's session.
  */
-export async function linkMinecraftIgn(
-  admin: SupabaseClient,
-  userId: string,
-  username: string,
-): Promise<LinkedIgn> {
-  const now = new Date().toISOString();
+export async function linkMinecraftIgn(userId: string, username: string): Promise<LinkedIgn> {
   const avatarUrl = `https://mc-heads.net/avatar/${encodeURIComponent(username)}/256`;
   // Offline-mode UUIDs are what a cracked/TLauncher player actually joins with,
-  // so the row is keyed the same way rather than inventing a premium UUID.
+  // so the row is keyed the same way rather than inventing a premium UUID. It is
+  // rewritten with the name: its unique index is what stops two accounts
+  // holding one name.
   const uuid = `offline:${username.toLowerCase()}`;
+  const failed = { ok: false, avatarUrl, uuid, linkId: null, previousAvatarUrl: null };
 
-  const { data: currentLink } = await admin
-    .from("minecraft_accounts")
-    .select("id")
-    .eq("user_id", userId)
-    .maybeSingle();
-  const linkId = currentLink?.id ? String(currentLink.id) : null;
+  const db = getDb();
+  if (!db) return failed;
+  try {
+    return await db.transaction(async (tx) => {
+      const profile = await lockProfile(tx, userId);
+      if (!profile) return failed;
 
-  if (currentLink) {
-    const { error } = await admin
-      .from("minecraft_accounts")
-      .update({ minecraft_username: username, minecraft_uuid: uuid, updated_at: now })
-      .eq("user_id", userId);
-    if (error) return { ok: false, avatarUrl, uuid, linkId };
-  } else {
-    const { error } = await admin.from("minecraft_accounts").insert({
-      user_id: userId,
-      minecraft_uuid: uuid,
-      minecraft_username: username,
-      linked_at: now,
-      updated_at: now,
+      const now = new Date();
+      const [link] = await tx
+        .insert(schema.minecraftAccounts)
+        .values({ userId, minecraftUuid: uuid, minecraftUsername: username, linkedAt: now, updatedAt: now })
+        .onConflictDoUpdate({
+          target: schema.minecraftAccounts.userId,
+          set: { minecraftUuid: uuid, minecraftUsername: username, updatedAt: now },
+        })
+        .returning({ id: schema.minecraftAccounts.id });
+      if (!link) throw new Error("The Minecraft link returned no row.");
+      await tx.update(schema.profiles).set({ username, avatarUrl, updatedAt: now }).where(eq(schema.profiles.userId, userId));
+
+      return { ok: true, avatarUrl, uuid, linkId: link.id, previousAvatarUrl: profile.avatarUrl };
     });
-    if (error) return { ok: false, avatarUrl, uuid, linkId };
+  } catch (error) {
+    // A name taken since the check lands here too, with nothing changed.
+    console.error("A Minecraft name could not be linked", error);
+    return failed;
   }
-
-  // profiles_username_idx is case-SENSITIVE while the availability check uses
-  // ilike, so a failed write here is surfaced rather than silently reporting
-  // success with the old handle still in place.
-  const { error: profileError } = await admin
-    .from("profiles")
-    .update({ username, avatar_url: avatarUrl, updated_at: now })
-    .eq("user_id", userId);
-  if (profileError) return { ok: false, avatarUrl, uuid, linkId };
-
-  return { ok: true, avatarUrl, uuid, linkId };
 }

@@ -14,8 +14,22 @@ concurrency:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    # Playwright 1.60 has no browser build for Ubuntu 26.04, which ubuntu-latest now is.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    services:
+      # Empty and thrown away with the job. npm run test:db fills it.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Check out repository
         # Actions are pinned to a full commit, not a tag: a tag can be moved to
@@ -44,5 +58,15 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Test against a database
+        run: npm run test:db
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+
       - name: Build
         run: npm run build
+
+      - name: Test in a browser
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          npm run test:browser

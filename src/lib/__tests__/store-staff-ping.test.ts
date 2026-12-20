@@ -24,7 +24,7 @@ test("the role is pinged only when the member has no order waiting on staff", ()
 
   assert.match(
     submit,
-    /const alreadyWaiting = staffRoleId\s*\? await hasOrderAwaitingStaff\(\{ userId: await getSessionUserId\(\), discordId: discord\.id \}\)\s*: false;/,
+    /const alreadyWaiting = staffRoleId\s*\? await hasOrderAwaitingStaff\(\{ userId, discordId: discord\.id \}\)\s*: false;/,
   );
   assert.match(submit, /const pingRoleId = staffRoleId && !alreadyWaiting \? staffRoleId : null;/);
   assert.match(submit, /const mention = pingRoleId \? `<@&\$\{pingRoleId\}>` : undefined;/);
@@ -36,6 +36,9 @@ test("the role is pinged only when the member has no order waiting on staff", ()
   // The Discord id is the verified session one, and the check runs before the message is sent.
   assert.ok(submit.indexOf("hasOrderAwaitingStaff(") > submit.indexOf("getDiscordIdentity()"));
   assert.ok(submit.indexOf("hasOrderAwaitingStaff(") < submit.indexOf("sendBotChannelMessage("));
+  // And before this order is saved, or every order would be "already waiting".
+  assert.ok(submit.indexOf("hasOrderAwaitingStaff(") < submit.indexOf("reserveOrder("));
+  assert.ok(submit.indexOf("reserveOrder(") < submit.indexOf("deliverOrderMessage("));
 });
 
 test("an unpinged request is still posted with its buttons and its embed unchanged", () => {
@@ -43,7 +46,7 @@ test("an unpinged request is still posted with its buttons and its embed unchang
   // The ping only changes `content` and `allowed_mentions`: the same payload goes
   // to the bot and the webhook whether or not the role was pinged.
   assert.match(submit, /const basePayload = \{\s*content: mention,\s*allowed_mentions: [^\n]+\n\s*embeds: \[embed\],\s*\};/);
-  assert.match(submit, /sendBotChannelMessage\(botConfig, \{ \.\.\.basePayload, components \}\)/);
+  assert.match(submit, /sendBotChannelMessage\(botConfig, \{ \.\.\.basePayload, components \}, reference\)/);
   assert.match(submit, /body: JSON\.stringify\(\{ \.\.\.basePayload, username: "Mazora Store" \}\)/);
   assert.doesNotMatch(submit, /alreadyWaiting\s*\)?\s*return/);
   // The interactions route reads these fields back by name.
@@ -61,7 +64,7 @@ test("only a pending order of the same account or Discord id counts, and a failu
     waiting,
     /const ownedBy = owner\.userId\s*\? or\(eq\(schema\.orders\.userId, owner\.userId\), eq\(schema\.orders\.discordId, owner\.discordId\)\)\s*: eq\(schema\.orders\.discordId, owner\.discordId\);/,
   );
-  assert.match(waiting, /\.where\(and\(eq\(schema\.orders\.status, "pending"\), ownedBy\)\)\s*\.limit\(1\);/);
+  assert.match(waiting, /\.where\(and\(eq\(schema\.orders\.status, "pending"\), REACHED_STAFF, ownedBy\)\)\s*\.limit\(1\);/);
   // Confirmed-but-parked orders wait on the buyer, not on staff.
   assert.doesNotMatch(waiting, /awaiting_discord_join|confirmed/);
   // A lookup failure must not silence the ping for a real first order.

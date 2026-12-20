@@ -229,7 +229,8 @@ export async function getCreatorCodeStats(): Promise<Map<string, CreatorCodeStat
 
       "completed" is a confirmed order whose ticket was closed, so it counts as
       confirmed business. "rejected" is excluded from every figure, including
-      `placed`, so an abandoned request never inflates a creator's numbers.
+      `placed`, so an abandoned request never inflates a creator's numbers. So is
+      one that never reached staff: the buyer was told to send it again.
     */
     const rows = await db
       .select({
@@ -240,7 +241,7 @@ export async function getCreatorCodeStats(): Promise<Map<string, CreatorCodeStat
         discountGiven: sql<number>`coalesce(sum(coalesce(${schema.orders.discountAmount}, 0)) filter (where ${schema.orders.status} in ('confirmed', 'completed')), 0)`,
       })
       .from(schema.orders)
-      .where(and(isNotNull(schema.orders.creatorCodeId), ne(schema.orders.status, "rejected")))
+      .where(and(isNotNull(schema.orders.creatorCodeId), ne(schema.orders.status, "rejected"), ne(schema.orders.deliveryState, "failed")))
       .groupBy(schema.orders.creatorCodeId);
 
     for (const row of rows) {

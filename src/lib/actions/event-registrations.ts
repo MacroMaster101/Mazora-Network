@@ -116,27 +116,38 @@ export async function leaveEventAction(input: { eventId: string }): Promise<Even
   if (!limit.ok) return { ok: false, message: "Too many attempts. Wait a moment and try again." };
 
   try {
-    const [event] = await db
-      .select({
-        slug: schema.events.slug,
-        status: schema.events.status,
-        startAt: schema.events.startAt,
-        endAt: schema.events.endAt,
-      })
-      .from(schema.events)
-      .where(eq(schema.events.id, input.eventId))
-      .limit(1);
-    if (!event) return { ok: false, message: "That event no longer exists." };
-    // Results and winners are settled once an event ends, so the list is kept as it was.
-    if (!registrationOpen(effectiveEventStatus(event))) {
-      return { ok: false, message: "This event has ended, so the list can't change." };
-    }
+    // The event row is locked, like registering and the admin edit, so an event
+    // cannot be closed between checking that it is open and leaving it.
+    const outcome = await db.transaction(async (tx) => {
+      const [event] = await tx
+        .select({
+          slug: schema.events.slug,
+          status: schema.events.status,
+          startAt: schema.events.startAt,
+          endAt: schema.events.endAt,
+        })
+        .from(schema.events)
+        .where(eq(schema.events.id, input.eventId))
+        .limit(1)
+        .for("update");
+      if (!event) return { ok: false, message: "That event no longer exists." } as const;
+      // Results and winners are settled once an event ends, so the list is kept as it was.
+      if (!registrationOpen(effectiveEventStatus(event))) {
+        return { ok: false, message: "This event has ended, so the list can't change." } as const;
+      }
 
-    await db
-      .delete(schema.eventRegistrations)
-      .where(and(eq(schema.eventRegistrations.eventId, input.eventId), eq(schema.eventRegistrations.userId, userId)));
-    refreshEventPages(event.slug);
-    return { ok: true, message: "You've left the event." };
+      const removed = await tx
+        .delete(schema.eventRegistrations)
+        .where(and(eq(schema.eventRegistrations.eventId, input.eventId), eq(schema.eventRegistrations.userId, userId)))
+        .returning({ id: schema.eventRegistrations.id });
+      return {
+        ok: true,
+        message: removed.length > 0 ? "You've left the event." : "You weren't registered for this event.",
+        slug: event.slug,
+      } as const;
+    });
+    if ("slug" in outcome && outcome.slug) refreshEventPages(outcome.slug);
+    return { ok: outcome.ok, message: outcome.message };
   } catch (error) {
     console.error("Failed to leave event", error);
     return { ok: false, message: "That could not be saved. Please try again." };

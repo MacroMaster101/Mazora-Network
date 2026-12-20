@@ -1,63 +1,54 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { selectAvatarFiles, selectSkinFiles } from "@/lib/storage/avatar-bucket-files";
+import { filesToRemove, ownFileName } from "@/lib/storage/avatar-bucket-files";
 
 // One bucket, two features. Profile photos land as avatar-*.webp and uploaded
 // Minecraft skins as skin-raw-*.png / skin-head-*.png, side by side in the same
-// per-user folder. Each cleanup must only ever delete its own.
-const FOLDER = [
-  "avatar-1786206822100.webp",
-  "avatar-1788676786057.webp",
-  "skin-raw-1786206822100.png",
-  "skin-head-1786206822100.png",
-];
+// per-user folder.
+const NOW = 1_800_000_000_000;
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const USER = "00000000-0000-4000-8000-000000000001";
 
-test("avatar cleanup takes only the profile photos", () => {
-  assert.deepEqual(selectAvatarFiles(FOLDER), [
-    "avatar-1786206822100.webp",
-    "avatar-1788676786057.webp",
-  ]);
+test("only the file that was replaced goes; one uploaded a moment ago by another request stays", () => {
+  // The bug: this swept everything but its own file, so two uploads at once
+  // deleted each other's and the profile was left pointing at nothing.
+  const mine = `avatar-${NOW - MINUTE}-a.webp`;
+  const theirs = `avatar-${NOW}-b.webp`;
+  const old = `avatar-${NOW - 5 * MINUTE}-old.webp`;
+  assert.deepEqual(filesToRemove({ names: [old, mine, theirs], replaced: [old], referenced: [mine], now: NOW }), [old]);
 });
 
-test("avatar cleanup never takes an uploaded Minecraft skin", () => {
-  // This is the whole bug: setting a Discord photo, adopting an mc-heads skin
-  // or removing a photo each wiped the folder, deleting the skin files while
-  // minecraft_accounts kept pointing at them. The row then referenced an object
-  // that no longer existed, which Supabase answers with a 400 JSON body — and
-  // an <img> asking for that cross-origin gets CORB-blocked by the browser.
-  const survivors = FOLDER.filter((name) => !selectAvatarFiles(FOLDER).includes(name));
-  assert.deepEqual(survivors, ["skin-raw-1786206822100.png", "skin-head-1786206822100.png"]);
+test("a file still in use is never removed, even when named as replaced or long old", () => {
+  const photo = `avatar-${NOW - 400 * DAY}.webp`;
+  assert.deepEqual(filesToRemove({ names: [photo], replaced: [photo], referenced: [photo], now: NOW }), []);
 });
 
-test("skin cleanup takes only the skins", () => {
-  assert.deepEqual(selectSkinFiles(FOLDER), [
-    "skin-raw-1786206822100.png",
-    "skin-head-1786206822100.png",
-  ]);
+test("changing the photo leaves the uploaded skin, and its raw file, alone", () => {
+  const stamp = NOW - 30 * DAY;
+  const names = [`skin-raw-${stamp}.png`, `skin-head-${stamp}.png`, `avatar-${NOW - MINUTE}.webp`];
+  assert.deepEqual(
+    filesToRemove({ names, replaced: [names[2]], referenced: [`skin-head-${stamp}.png`], now: NOW }),
+    [names[2]],
+  );
 });
 
-test("the two selections never overlap", () => {
-  // If a name could be claimed by both, whichever cleanup ran last would
-  // delete the other feature's file.
-  const avatars = new Set(selectAvatarFiles(FOLDER));
-  assert.ok(selectSkinFiles(FOLDER).every((name) => !avatars.has(name)));
+test("an upload nothing has pointed at for a day is swept, of either kind", () => {
+  const names = [`avatar-${NOW - 2 * DAY}-x.webp`, `skin-raw-${NOW - 2 * DAY}123.png`, `skin-head-${NOW - 60 * MINUTE}123.png`];
+  assert.deepEqual(filesToRemove({ names, replaced: [], referenced: [], now: NOW }), names.slice(0, 2));
 });
 
-test("a kept file is excluded from its own cleanup", () => {
-  // Re-upload: the file just written must survive the sweep of older ones.
-  assert.deepEqual(selectAvatarFiles(FOLDER, ["avatar-1788676786057.webp"]), [
-    "avatar-1786206822100.webp",
-  ]);
-  assert.deepEqual(selectSkinFiles(FOLDER, ["skin-raw-1786206822100.png"]), [
-    "skin-head-1786206822100.png",
-  ]);
-});
-
-test("an unrecognised name is left alone by both", () => {
+test("an unrecognised name is left alone", () => {
   // Deleting what neither feature claims is how an unrelated file disappears.
-  // Nothing in the bucket looks like this today; that is a reason to keep it
-  // that way, not a reason to sweep it up.
-  const odd = ["legacy.png", "", "avatar", "skin-", "skin-other-1.png"];
-  assert.deepEqual(selectAvatarFiles(odd), []);
-  assert.deepEqual(selectSkinFiles(odd), []);
+  const odd = ["legacy.png", "", "avatar", "skin-", "skin-other-1.png", `other-${NOW - 9 * DAY}.png`];
+  assert.deepEqual(filesToRemove({ names: odd, replaced: odd, referenced: [], now: NOW }), []);
+});
+
+test("only a file in the member's own folder is recognised from its URL", () => {
+  const base = "https://project.example.com/storage/v1/object/public/profile-avatars/";
+  assert.equal(ownFileName(`${base}${USER}/avatar-1.webp`, USER), "avatar-1.webp");
+  assert.equal(ownFileName(`${base}00000000-0000-4000-8000-000000000002/avatar-1.webp`, USER), null);
+  assert.equal(ownFileName(`${base}${USER}/deeper/avatar-1.webp`, USER), null);
+  assert.equal(ownFileName("https://cdn.discordapp.com/avatars/1/a.png", USER), null);
+  assert.equal(ownFileName(null, USER), null);
 });

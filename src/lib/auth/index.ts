@@ -19,6 +19,8 @@ import { STATUS_UNREADABLE, accountStatusFor } from "@/lib/data/account-status";
 import { checkLinkedLogins } from "@/lib/auth/linked-logins";
 import { checkTrustedPasskeys } from "@/lib/auth/trusted-passkeys";
 import { SESSION_ONLY_COOKIE } from "@/lib/supabase/session-cookie";
+import { getDb } from "@/lib/db/client";
+import { sessionRole } from "@/lib/auth/role-change";
 import {
   assignableRoles,
   canGrantRank,
@@ -314,6 +316,10 @@ export const getSession = cache(async (): Promise<Session | null> => {
       realDisplayName(profile?.display_name) ?? preferredMeta.full_name ?? preferredMeta.name ?? preferredMeta.display_name ?? fallbackMeta.full_name ?? fallbackMeta.name ?? username,
     ).slice(0, 64);
 
+    // Members have nothing to limit, so only staff cost the extra lookup.
+    const authRole = safeRole(data.user.app_metadata?.role);
+    const role = isStaff(authRole) ? safeRole(await sessionRole(getDb(), data.user.id, authRole)) : authRole;
+
     return {
       username,
       displayName,
@@ -334,7 +340,7 @@ export const getSession = cache(async (): Promise<Session | null> => {
           .filter((identity) => identity !== googleIdentity)
           .map((identity) => identity.identity_data),
       ) ?? undefined,
-      role: safeRole(data.user.app_metadata?.role),
+      role,
       ...(state.recovered ? { recoveredSignIn: true } : {}),
       ...(state.passkeyVerified ? { passkeySignIn: true } : {}),
       twoFactorEnabled: state.hasAuthenticator,

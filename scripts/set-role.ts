@@ -1,6 +1,6 @@
 /**
- * Bootstrap / manual role setter. Sets a user's app_metadata.role directly via
- * the Supabase service-role key. Use this to grant the FIRST web_dev/owner account,
+ * Bootstrap / manual role setter. Sets a user's role in Auth and in profiles via
+ * the Supabase service-role key, and exits with an error unless both hold it. Use this to grant the FIRST web_dev/owner account,
  * after which roles are managed in-app at /admin/users.
  *
  * Usage: npm run role:set -- <email> <role>
@@ -8,6 +8,7 @@
  */
 import { createClient } from "@supabase/supabase-js";
 import { supabaseSecretKey } from "../src/lib/supabase/secret-key";
+import { setRoleEverywhere } from "./lib/set-role";
 
 const ROLES = ["member", "sponsor", "vip", "helper", "moderator", "senior_moderator", "administrator", "owner", "web_dev"];
 
@@ -43,13 +44,13 @@ async function main() {
   }
   if (!userId) { console.error(`No user found with email ${email}.`); process.exit(1); }
 
-  const { error } = await admin.auth.admin.updateUserById(userId, { app_metadata: { role } });
-  if (error) { console.error(error.message); process.exit(1); }
-
-  await admin.from("profiles").update({ role }).eq("user_id", userId);
+  await setRoleEverywhere(admin, userId, role);
 
   console.log(`Set ${email}${username ? ` (${username})` : ""} to role "${role}".`);
   process.exit(0);
 }
 
-main();
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+});

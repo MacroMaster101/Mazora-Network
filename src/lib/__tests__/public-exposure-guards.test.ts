@@ -53,14 +53,14 @@ test("every public loader that carries a rank passes it through publicRole, with
   assert.match(read("../data/accounts.ts"), /account\.role !== INTERNAL_ROLE &&/);
 });
 
-test("bylines never name the Web Dev rank", () => {
+test("bylines never name the Web Dev rank, or a hidden staff member's", () => {
   const content = read("../data/content.ts");
-  assert.match(content, /bylineRole\(normalizeRoleKey\(liveAuthor\.role\)\)/);
-  assert.match(content, /return publicRole\(role\) === role \? roleLabel\(role\) : "News Publisher";/);
+  assert.match(content, /bylineRole\(normalizeRoleKey\(liveAuthor\.role\), liveAuthor\.staffHidden\)/);
+  assert.match(content, /return publicRole\(role, staffHidden\) === role \? roleLabel\(role\) : "News Publisher";/);
   assert.match(content, /label === roleLabel\(INTERNAL_ROLE\) \? undefined : label/, "older stored snapshots are dropped too");
-  assert.match(read("../actions/news.ts"), /session && publicRole\(session\.role\) === session\.role \? roleLabel\(session\.role\) : "News Publisher"/);
+  assert.match(read("../actions/news.ts"), /session \? bylineRole\(session\.role, staffHidden\) : "News Publisher"/);
   assert.match(read("../data/patches.ts"), /if \(!role \|\| role === INTERNAL_ROLE\) return undefined;/);
-  assert.match(read("../../app/admin/play/page.tsx"), /publicRole\(session\.role\) === session\.role \? roleLabel\(session\.role\) : "Official Team"/);
+  assert.match(read("../../app/admin/play/page.tsx"), /publicRole\(session\.role, staffHidden\) === session\.role \? roleLabel\(session\.role\) : "Official Team"/);
 });
 
 /* ------------------------------------------ suspended members off the list */

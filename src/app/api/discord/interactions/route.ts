@@ -5,6 +5,7 @@ import {
   deleteChannel,
   fetchAllChannelMessages,
   fetchChannel,
+  findStoreTicketChannel,
   getBuyersChannelId,
   getPurchaseBannerUrl,
   getTicketLogsChannelId,
@@ -21,7 +22,13 @@ import {
   sendBotDirectMessage,
   verifyDiscordSignature,
 } from "@/lib/discord";
-import { claimOrderDecision, claimOrderForConfirm, markOrderDecision } from "@/lib/data/orders";
+import {
+  claimOrderDecision,
+  claimOrderForConfirm,
+  markOrderDecision,
+  recordOrderTicket,
+  releaseOrderClaim,
+} from "@/lib/data/orders";
 import {
   DEFAULT_STORE_MESSAGES,
   buildConfirmedDescription,
@@ -232,6 +239,14 @@ function orderControls(options: {
   return buttons.length ? [{ type: 1, components: buttons }] : [];
 }
 
+/** A way back to Confirm. Safe to show at any time: the claim decides whether a press does anything. */
+function confirmAgain(customerId: string, reference: string): unknown {
+  return {
+    type: 1,
+    components: [{ type: 2, style: 3, label: "Try confirming again", custom_id: `mzo:confirm:${customerId}:${reference}` }],
+  };
+}
+
 interface DecisionContext {
   applicationId: string;
   interactionToken: string;
@@ -289,6 +304,20 @@ async function runConfirm(context: DecisionContext): Promise<void> {
     await reportAlreadyHandled(context);
     return;
   }
+  if (claimed === "busy") {
+    await editOriginalMessage(
+      context.applicationId,
+      context.interactionToken,
+      withStatus(
+        context.originalEmbed,
+        "⏳ Another confirmation of this order is still opening its ticket. If none appears, try again in two minutes.",
+        0xfbbf24,
+        "Manual store request · Working…",
+      ),
+      [confirmAgain(context.customerId, context.reference)],
+    );
+    return;
+  }
 
   // A buyer who never joined the server cannot be added to a ticket and cannot
   // be DM'd either (the bot shares no guild with them). The order is parked
@@ -296,7 +325,7 @@ async function runConfirm(context: DecisionContext): Promise<void> {
   if (guildId) {
     const member = await isGuildMember(context.botToken, guildId, context.customerId, { fresh: true });
     if (member === false) {
-      await markOrderDecision(context.reference, "awaiting_discord_join", context.actorName);
+      await releaseOrderClaim(context.reference, claimed.token, true);
       await editOriginalMessage(
         context.applicationId,
         context.interactionToken,
@@ -308,6 +337,7 @@ async function runConfirm(context: DecisionContext): Promise<void> {
           0xfbbf24,
           "Manual store request · Awaiting Discord join",
         ),
+        [confirmAgain(context.customerId, context.reference)],
       );
       return;
     }
@@ -316,18 +346,44 @@ async function runConfirm(context: DecisionContext): Promise<void> {
 
   let ticketId: string | null = null;
   if (guildId && categoryId) {
-    const ticket = await createStoreTicketChannel({
-      token: context.botToken,
-      guildId,
-      categoryId,
-      reference: context.reference,
-      customerId: context.customerId,
-      customerName: context.minecraftUsername,
-      staffRoleIds: getStoreStaffRoleIds(),
-      botApplicationId: context.botApplicationId,
-    });
-    ticketId = ticket?.id ?? null;
+    // An earlier press may have opened the channel and then failed to record it,
+    // so a retry looks before it creates, and creates nothing if it cannot look.
+    const earlier = claimed.retry
+      ? await findStoreTicketChannel(context.botToken, guildId, context.reference)
+      : { state: "none" as const };
+    let created = false;
+    if (earlier.state === "found") {
+      ticketId = earlier.id;
+    } else if (earlier.state === "none") {
+      const ticket = await createStoreTicketChannel({
+        token: context.botToken,
+        guildId,
+        categoryId,
+        reference: context.reference,
+        customerId: context.customerId,
+        customerName: context.minecraftUsername,
+        staffRoleIds: getStoreStaffRoleIds(),
+        botApplicationId: context.botApplicationId,
+      });
+      if (ticket.state === "created") {
+        ticketId = ticket.id;
+        created = true;
+      } else if (ticket.state === "rejected") {
+        // Certainly no channel, so the next press need not wait. An unclear
+        // answer keeps the claim: by the time it ends the channel can be found.
+        await releaseOrderClaim(context.reference, claimed.token);
+      }
+    }
     if (!ticketId) notes.push("⚠️ ticket channel could not be created");
+
+    // Recorded before anyone is told about the channel, so whatever fails after
+    // this cannot lead to a second one. Losing the claim means the order was
+    // declined meanwhile: the new channel goes, and the buyer hears nothing.
+    if (ticketId && !(await recordOrderTicket(context.reference, claimed.token, ticketId))) {
+      if (created) await deleteChannel(context.botToken, ticketId);
+      await reportAlreadyHandled(context);
+      return;
+    }
   } else if (!categoryId) {
     notes.push("⚠️ DISCORD_STORE_TICKETS_CATEGORY_ID not set");
   } else {
@@ -364,6 +420,9 @@ async function runConfirm(context: DecisionContext): Promise<void> {
       // who can read the message, and the buyer can read this channel — a
       // "Close ticket" button they could see but not use was confusing. Staff
       // control the ticket from the order message in the staff-only channel.
+    }).catch((error) => {
+      console.error("The order could not be posted in its ticket", error);
+      notes.push("⚠️ the order could not be posted in the ticket");
     });
   }
 
@@ -397,13 +456,6 @@ async function runConfirm(context: DecisionContext): Promise<void> {
 
   if (!dmSent) notes.push("⚠️ DM failed (DMs off)");
 
-  // The status was already written by the claim above; this only attaches the
-  // channel that has since been created, and is skipped when there is none so a
-  // failed ticket leaves the order retryable.
-  if (ticketId) {
-    await markOrderDecision(context.reference, "confirmed", context.actorName, ticketId);
-  }
-
   const statusLines = [
     `✅ Confirmed by **${context.actorName}**`,
     ticketId ? `🎟️ Ticket: <#${ticketId}>` : null,
@@ -420,12 +472,15 @@ async function runConfirm(context: DecisionContext): Promise<void> {
       0x34d399,
       ticketId ? "Manual store request · Ticket open" : "Manual store request · Confirmed",
     ),
-    orderControls({
-      customerId: context.customerId,
-      reference: context.reference,
-      ticketChannelId: ticketId,
-      announced: false,
-    }),
+    [
+      ...orderControls({
+        customerId: context.customerId,
+        reference: context.reference,
+        ticketChannelId: ticketId,
+        announced: false,
+      }),
+      ...(ticketsConfigurable && !ticketId ? [confirmAgain(context.customerId, context.reference)] : []),
+    ],
   );
 }
 
@@ -726,8 +781,8 @@ async function runReject(context: DecisionContext): Promise<void> {
     Declined" for something they had received. Nothing with a side effect may
     run ahead of the claim, so a stale Decline now stops here.
 
-    Only a stale one, though. Orders are saved best-effort, so a request can sit
-    in the staff channel with no row; "nothing changed" for that order is not
+    Only a stale one, though. A request can sit in the staff channel with no row
+    (its record was deleted, or it predates orders being saved first); "nothing changed" for that order is not
     "already handled", and there is no state a second DM could contradict. That
     buyer is still told, as they were before the claim existed. A database
     error is neither: claimOrderDecision throws, and the caller's catch shows
@@ -1097,6 +1152,7 @@ export async function POST(request: Request) {
             0xf87171,
             "Manual store request · Error",
           ),
+          confirmed ? [confirmAgain(context.customerId, context.reference)] : [],
         );
       }
     });

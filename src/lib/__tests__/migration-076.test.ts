@@ -121,12 +121,16 @@ test("076 leaves the staff-side order columns out of the member's select grant",
   assert.match(grant, /\) on public\.orders to authenticated$/);
   assert.doesNotMatch(grant, /anon/);
 
-  // Every orders column in the Drizzle schema is either granted or one of the three withheld.
+  // Every orders column in the Drizzle schema is either granted or withheld: the
+  // three staff-side ones, and the delivery bookkeeping added (ungranted) by 091.
   const schema = readFileSync(new URL("../db/schema.ts", import.meta.url), "utf8");
   const table = schema.slice(schema.indexOf('export const orders = pgTable("orders"'));
   const body = table.slice(0, table.indexOf("}, (t) =>"));
   const all = [...body.matchAll(/^\s+\w+: \w+\("(\w+)"/gm)].map((match) => match[1]);
-  const withheld = ["handled_by", "ticket_channel_id", "creator_code_id"];
+  const withheld = [
+    "handled_by", "ticket_channel_id", "creator_code_id",
+    "delivery_state", "submission_key", "discord_message_id", "ticket_claim_token", "ticket_claimed_until",
+  ];
   assert.ok(all.length >= 17, "orders columns were read from the schema");
   assert.deepEqual([...columns].sort(), all.filter((column) => !withheld.includes(column)).sort());
   // The order_items owner policy (070) looks these two up as the member.

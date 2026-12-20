@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { revalidatePath } from "next/cache";
 import { getDiscordIdentity, hasActiveSession } from "@/lib/auth";
@@ -8,8 +9,9 @@ import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { throttleAuthAction } from "@/lib/rate-limit";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { AVATAR_BUCKET, ensureAvatarBucket } from "@/lib/storage/avatar-bucket";
-import { selectAvatarFiles } from "@/lib/storage/avatar-bucket-files";
-import { ignAvailability } from "@/lib/minecraft/link";
+import { cleanUpProfileFiles, swapAvatar } from "@/lib/storage/profile-files";
+import { syncProfileMetadata } from "@/lib/auth/profile-metadata";
+import { ignAvailability, linkMinecraftIgn } from "@/lib/minecraft/link";
 import { SHARP_INPUT } from "@/lib/image-limits";
 import type { AccountActionResult } from "@/lib/actions/account";
 
@@ -78,21 +80,16 @@ function detectedMime(bytes: Uint8Array): AvatarMime | null {
   return null;
 }
 
+/** Save the picture, tell every surface, and clear away only the file it replaced. */
 async function saveAvatarUrl(url: string | null): Promise<AccountActionResult> {
   const auth = await authenticatedUser();
   if (!auth) return { ok: false, message: "You must be signed in to change your photo." };
-  const admin = getSupabaseAdmin();
-  if (!admin) return { ok: false, message: "Profile photos are temporarily unavailable." };
 
-  const { data, error } = await admin
-    .from("profiles")
-    .update({ avatar_url: url, updated_at: new Date().toISOString() })
-    .eq("user_id", auth.user.id)
-    .select("user_id")
-    .maybeSingle();
-  if (error || !data) return { ok: false, message: "Your profile photo could not be updated. Please try again." };
+  const swapped = await swapAvatar(auth.user.id, url);
+  if (!swapped) return { ok: false, message: "Your profile photo could not be updated. Please try again." };
 
-  await auth.supabase.auth.updateUser({ data: { avatar_url: url } });
+  await syncProfileMetadata(auth.supabase, auth.user.id);
+  await cleanUpProfileFiles(auth.user.id, [swapped.previous]);
   // Both shells must be refreshed, not just the member one: staff manage their
   // own profile at /admin/account, and the header + sidebar they see there are
   // rendered by the /admin layout. Revalidating only /dashboard left them
@@ -102,33 +99,6 @@ async function saveAvatarUrl(url: string | null): Promise<AccountActionResult> {
   revalidatePath("/admin", "layout");
   revalidatePath("/admin/account");
   return { ok: true };
-}
-
-/**
- * Sweep a user's old profile photos.
- *
- * Scoped to `avatar-*` deliberately. This folder also holds the user's uploaded
- * Minecraft skin files, and three of the four callers below pass no `except` —
- * so removing everything, as this used to, meant that adopting a Discord photo,
- * adopting an mc-heads skin, or removing your photo silently deleted the skin
- * you had uploaded. minecraft_accounts kept its skin_head_url, now pointing at
- * an object that no longer exists; Supabase answers those with a 400 and a JSON
- * body, and the browser CORB-blocks the resulting <img>.
- *
- * removeStoredSkinFiles is the mirror of this and has always been scoped the
- * same way. Both now share one rule — see selectAvatarFiles.
- */
-async function removeStoredAvatars(userId: string, except?: string) {
-  const admin = getSupabaseAdmin();
-  if (!admin) return;
-  const { data } = await admin.storage.from(AVATAR_BUCKET).list(userId, { limit: 100 });
-  const names = selectAvatarFiles(
-    (data ?? []).map((item) => item.name),
-    except ? [except] : [],
-  );
-  if (names.length) {
-    await admin.storage.from(AVATAR_BUCKET).remove(names.map((name) => `${userId}/${name}`));
-  }
 }
 
 export async function uploadProfileAvatarAction(
@@ -178,7 +148,8 @@ export async function uploadProfileAvatarAction(
   }
 
   // Always stored as WebP: sanitizeAvatar re-encodes every accepted format to it.
-  const filename = `avatar-${Date.now()}.webp`;
+  // The random part keeps two uploads in the same millisecond apart.
+  const filename = `avatar-${Date.now()}-${randomUUID()}.webp`;
   const objectPath = `${auth.user.id}/${filename}`;
   const { error: uploadError } = await admin.storage.from(AVATAR_BUCKET).upload(objectPath, sanitized, {
     contentType: "image/webp",
@@ -190,11 +161,11 @@ export async function uploadProfileAvatarAction(
   const { data: publicUrl } = admin.storage.from(AVATAR_BUCKET).getPublicUrl(objectPath);
   const saved = await saveAvatarUrl(publicUrl.publicUrl);
   if (!saved.ok) {
-    await admin.storage.from(AVATAR_BUCKET).remove([objectPath]);
+    // Checked, not assumed: a save whose answer was lost may still have landed.
+    await cleanUpProfileFiles(auth.user.id, [publicUrl.publicUrl]);
     return saved;
   }
 
-  await removeStoredAvatars(auth.user.id, filename);
   return { ok: true, message: "Profile photo updated." };
 }
 
@@ -267,67 +238,14 @@ export async function useMinecraftAvatarAction(
     };
   }
 
-  const now = new Date().toISOString();
-
-  // Upsert the minecraft_accounts link for this user
-  const { data: currentLink } = await admin
-    .from("minecraft_accounts")
-    .select("id")
-    .eq("user_id", auth.user.id)
-    .maybeSingle();
-
-  /*
-    Both writes are checked, and the update rewrites minecraft_uuid as well —
-    linkMinecraftUsernameAction in minecraft.ts already does both and this path
-    did neither.
-
-    Dropping the error let a failed insert (it violates mc_accounts_uuid_idx
-    whenever another account already holds `offline:<name>`) fall straight
-    through to the profile update and return "…set as profile photo." The caller
-    then had a website handle and avatar for an IGN with no minecraft_accounts
-    row — and uploadMinecraftSkinAction would refuse them with "Link your
-    Minecraft IGN first" for a name the UI said was theirs.
-
-    Leaving minecraft_uuid stale on the update path was the other half: the row
-    kept the uuid of a previously claimed name, so the unique index no longer
-    guarded the name actually stored in minecraft_username.
-  */
-  const offlineUuid = `offline:${targetUsername.toLowerCase()}`;
-
-  if (currentLink) {
-    const { error: updateError } = await admin
-      .from("minecraft_accounts")
-      .update({ minecraft_username: targetUsername, minecraft_uuid: offlineUuid, updated_at: now })
-      .eq("user_id", auth.user.id);
-    if (updateError) {
-      return { ok: false, message: "That Minecraft name could not be linked. It may already be claimed." };
-    }
-  } else {
-    const { error: insertError } = await admin.from("minecraft_accounts").insert({
-      user_id: auth.user.id,
-      minecraft_uuid: offlineUuid,
-      minecraft_username: targetUsername,
-      linked_at: now,
-      updated_at: now,
-    });
-    if (insertError) {
-      return { ok: false, message: "That Minecraft name could not be linked. It may already be claimed." };
-    }
+  // The same write the registration and dashboard link paths use, so the name,
+  // its uuid, the handle and the picture all change together or not at all.
+  const linked = await linkMinecraftIgn(auth.user.id, targetUsername);
+  if (!linked.ok) {
+    return { ok: false, message: "That Minecraft name could not be linked. It may already be claimed." };
   }
 
-  const skinAvatarUrl = `https://mc-heads.net/avatar/${encodeURIComponent(targetUsername)}/256`;
-  const { error: profileError } = await admin.from("profiles").update({
-    username: targetUsername,
-    avatar_url: skinAvatarUrl,
-    updated_at: now,
-  }).eq("user_id", auth.user.id);
-  if (profileError) {
-    // Do NOT update auth metadata here: it would record a username the
-    // profile row does not actually hold.
-    return { ok: false, message: "Your profile could not be updated. Please try again." };
-  }
-
-  await auth.supabase.auth.updateUser({ data: { username: targetUsername, avatar_url: skinAvatarUrl } });
+  await syncProfileMetadata(auth.supabase, auth.user.id);
   // Both shells must be refreshed, not just the member one: staff manage their
   // own profile at /admin/account, and the header + sidebar they see there are
   // rendered by the /admin layout. Revalidating only /dashboard left them
@@ -337,7 +255,7 @@ export async function useMinecraftAvatarAction(
   revalidatePath("/admin", "layout");
   revalidatePath("/admin/account");
 
-  await removeStoredAvatars(auth.user.id);
+  await cleanUpProfileFiles(auth.user.id, [linked.previousAvatarUrl]);
   return { ok: true, message: `Minecraft skin (${targetUsername}) set as profile photo.` };
 }
 
@@ -363,8 +281,6 @@ export async function useDiscordAvatarAction(
   const saved = await saveAvatarUrl(discord.avatarUrl);
   if (!saved.ok) return saved;
 
-  // The stored upload is no longer the visible photo, so it should not linger.
-  await removeStoredAvatars(auth.user.id);
   return { ok: true, message: `Discord photo (@${discord.username}) set as your profile photo.` };
 }
 
@@ -375,6 +291,5 @@ export async function removeProfileAvatarAction(
   if (!auth) return { ok: false, message: "You must be signed in to remove your photo." };
   const saved = await saveAvatarUrl(null);
   if (!saved.ok) return saved;
-  await removeStoredAvatars(auth.user.id);
   return { ok: true, message: "Profile photo removed." };
 }

@@ -494,7 +494,8 @@ test("the deletion is the cleanup's own, after reading the account again", () =>
   assert.ok(reread > 0 && reread < allowed && allowed < remove);
   assert.match(replace.slice(allowed, remove), /return false;/);
   assert.match(replace.slice(remove), /if \(deleteError\) \{[\s\S]*?return false;/);
-  assert.match(read("../data/cleanup-unconfirmed.ts"), /await admin\.auth\.admin\.deleteUser\(user\.id\)/);
+  // The nightly cleanup has no API fallback at all: only SQL can check and delete at once.
+  assert.doesNotMatch(read("../data/cleanup-unconfirmed.ts"), /deleteUser\(/);
 
   // With a database the check and the delete are one statement, so an account
   // confirmed in between cannot be deleted. Its conditions are mayReplacePending's.

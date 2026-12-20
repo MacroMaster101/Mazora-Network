@@ -94,3 +94,6 @@ graphify-out/
 /CLAUDE.md
 /docs/design/
 /supabase/templates/
+
+# Local Supabase made by `npm run local:db` (its keys and sample accounts)
+/.supabase-local/

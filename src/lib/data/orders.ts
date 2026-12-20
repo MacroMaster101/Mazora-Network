@@ -1,7 +1,8 @@
 import "server-only";
-import { and, desc, eq, inArray, isNull, not, or } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, desc, eq, inArray, not, or, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db/client";
-import { toOrderStatus, type MemberOrder, type OrderStatus, type StoreOrder } from "@/lib/order-status";
+import { toDeliveryState, toOrderStatus, type MemberOrder, type OrderStatus, type StoreOrder } from "@/lib/order-status";
 
 /**
  * Store order repositories.
@@ -35,6 +36,7 @@ function toOrder(row: OrderRow, items: ItemRow[]): StoreOrder {
     handledBy: row.handledBy,
     handledAt: row.handledAt ? row.handledAt.toISOString() : null,
     ticketChannelId: row.ticketChannelId,
+    deliveryState: toDeliveryState(row.deliveryState),
     createdAt: row.createdAt.toISOString(),
     items: items.map((item) => ({
       name: item.productName,
@@ -121,9 +123,18 @@ export async function getOrderByReference(reference: string): Promise<StoreOrder
  * field cannot leak by being added to toOrder alone.
  */
 function toMemberOrder(order: StoreOrder): MemberOrder {
-  const { handledBy: _handledBy, ticketChannelId: _ticketChannelId, discordId: _discordId, ...own } = order;
+  const {
+    handledBy: _handledBy,
+    ticketChannelId: _ticketChannelId,
+    discordId: _discordId,
+    deliveryState: _deliveryState,
+    ...own
+  } = order;
   return own;
 }
+
+/** Orders staff were told about, or may have been. The rest never left the checkout. */
+const REACHED_STAFF = inArray(schema.orders.deliveryState, ["delivered", "uncertain"]);
 
 /** Orders belonging to one account, newest first. For the member's own pages only. */
 export async function getOrdersForUser(userId: string): Promise<MemberOrder[]> {
@@ -133,7 +144,7 @@ export async function getOrdersForUser(userId: string): Promise<MemberOrder[]> {
     const rows = await db
       .select()
       .from(schema.orders)
-      .where(eq(schema.orders.userId, userId))
+      .where(and(eq(schema.orders.userId, userId), REACHED_STAFF))
       .orderBy(desc(schema.orders.createdAt));
     return (await attachItems(rows)).map(toMemberOrder);
   } catch (error) {
@@ -166,7 +177,7 @@ export async function hasOrderAwaitingStaff(owner: { userId: string | null; disc
     const [row] = await db
       .select({ id: schema.orders.id })
       .from(schema.orders)
-      .where(and(eq(schema.orders.status, "pending"), ownedBy))
+      .where(and(eq(schema.orders.status, "pending"), REACHED_STAFF, ownedBy))
       .limit(1);
     return Boolean(row);
   } catch (error) {
@@ -219,6 +230,8 @@ export async function anonymiseOrdersForUser(userId: string): Promise<boolean> {
         // member who actioned the sale, not the buyer, and is kept for
         // staff accountability.
         ticketChannelId: null,
+        // As does the staff message, which names them.
+        discordMessageId: null,
       })
       .where(eq(schema.orders.userId, userId));
     return true;
@@ -228,9 +241,19 @@ export async function anonymiseOrdersForUser(userId: string): Promise<boolean> {
   }
 }
 
+/** Longer than the Discord route can run, so a claim past it has no worker. */
+const TICKET_LEASE = sql`interval '2 minutes'`;
+
+export interface ConfirmClaim {
+  /** Proves later writes come from the press that holds the claim. */
+  token: string;
+  /** An earlier press got this far, so a ticket channel may already exist. */
+  retry: boolean;
+}
+
 /**
- * Atomically claims an order for confirmation. Returns false when the click
- * should be ignored entirely.
+ * Atomically claims an order for confirmation. Null when the click should be
+ * ignored entirely; "busy" while another press is still opening the ticket.
  *
  * Confirm is the one decision carrying expensive, buyer-visible side effects —
  * it opens a private ticket channel and DMs the buyer — so it must run at most
@@ -244,7 +267,10 @@ export async function anonymiseOrdersForUser(userId: string): Promise<boolean> {
  *
  * `allowTicketlessRetry` additionally re-opens an order that reached
  * `confirmed` but has no ticket channel recorded, so a Discord outage during
- * ticket creation does not strand it with no way for staff to try again.
+ * ticket creation does not strand it with no way for staff to try again. Only
+ * one press at a time gets that: the claim holds the order for TICKET_LEASE, and
+ * a second press inside it is "busy". Without it two retries both matched and
+ * each opened a channel.
  *
  * That allowance MUST be off when no ticket category is configured. In that
  * setup `ticket_channel_id` is never written for any order, so the condition
@@ -255,30 +281,80 @@ export async function claimOrderForConfirm(
   reference: string,
   handledBy: string,
   allowTicketlessRetry: boolean,
-): Promise<boolean> {
+): Promise<ConfirmClaim | "busy" | null> {
   const db = getDb();
-  if (!db || !reference) return false;
-  try {
-    const openStatuses = inArray(schema.orders.status, ["pending", "awaiting_discord_join"]);
-    const rows = await db
+  if (!db || !reference) return null;
+  const token = randomUUID();
+  // A database error is thrown: nobody knows then whether it was handled.
+  return db.transaction(async (tx) => {
+    const [order] = await tx
+      .select({
+        id: schema.orders.id,
+        status: schema.orders.status,
+        ticketChannelId: schema.orders.ticketChannelId,
+        held: sql<boolean>`coalesce(${schema.orders.ticketClaimedUntil} > now(), false)`,
+      })
+      .from(schema.orders)
+      .where(eq(schema.orders.reference, reference))
+      .for("update");
+    if (!order) return null;
+
+    const open = order.status === "pending" || order.status === "awaiting_discord_join";
+    const ticketless = allowTicketlessRetry && order.status === "confirmed" && !order.ticketChannelId;
+    if (!open && !ticketless) return null;
+    if (ticketless && order.held) return "busy";
+
+    await tx
       .update(schema.orders)
-      .set({ status: "confirmed", handledBy, handledAt: new Date() })
-      .where(
-        and(
-          eq(schema.orders.reference, reference),
-          allowTicketlessRetry
-            ? or(
-                openStatuses,
-                and(eq(schema.orders.status, "confirmed"), isNull(schema.orders.ticketChannelId)),
-              )
-            : openStatuses,
-        ),
-      )
-      .returning({ id: schema.orders.id });
-    return rows.length > 0;
+      .set({
+        status: "confirmed",
+        handledBy,
+        handledAt: new Date(),
+        // Pressed on the staff message, so the staff message arrived.
+        deliveryState: "delivered",
+        ticketClaimToken: token,
+        ticketClaimedUntil: sql`now() + ${TICKET_LEASE}`,
+      })
+      .where(eq(schema.orders.id, order.id));
+    return { token, retry: ticketless };
+  });
+}
+
+const RELEASED = { ticketClaimToken: null, ticketClaimedUntil: null };
+const heldBy = (reference: string, token: string) =>
+  and(
+    eq(schema.orders.reference, reference),
+    eq(schema.orders.ticketClaimToken, token),
+    eq(schema.orders.status, "confirmed"),
+  );
+
+/**
+ * Attach the ticket channel to the order. False when the claim is no longer
+ * ours (the order was declined meanwhile, say), so the channel belongs to
+ * nothing. Throws on a database error: then the channel may well be wanted.
+ */
+export async function recordOrderTicket(reference: string, token: string, ticketChannelId: string): Promise<boolean> {
+  const db = getDb();
+  if (!db) return false;
+  const rows = await db
+    .update(schema.orders)
+    .set({ ticketChannelId, ...RELEASED })
+    .where(heldBy(reference, token))
+    .returning({ id: schema.orders.id });
+  return rows.length === 1;
+}
+
+/** Let the next press try at once. With `awaitingJoin`, park the order for the buyer too. */
+export async function releaseOrderClaim(reference: string, token: string, awaitingJoin = false): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+  try {
+    await db
+      .update(schema.orders)
+      .set({ ...RELEASED, ...(awaitingJoin ? { status: "awaiting_discord_join" } : {}) })
+      .where(heldBy(reference, token));
   } catch (error) {
-    console.error("Failed to claim order for confirmation:", error);
-    return false;
+    console.error("An order claim could not be released", error);
   }
 }
 
@@ -326,8 +402,8 @@ export type OrderDecisionOutcome = "moved" | "already_final" | "no_record";
 /**
  * markOrderDecision for a caller that has to tell its `false` cases apart.
  *
- * Orders are saved best-effort (see submitStoreRequest), so a request can be in
- * the staff channel with no row behind it. "Nothing changed" then means two
+ * An order deleted from the admin, or one from before orders were saved ahead of
+ * the staff message, can be in the staff channel with no row behind it. "Nothing changed" then means two
  * opposite things: a stale button on an order someone already closed, where the
  * buyer must not be messaged again, or an order that was never saved, where
  * there is no state to protect and the buyer still has to be told. A boolean
@@ -369,6 +445,7 @@ async function writeOrderDecision(
       status,
       handledBy,
       handledAt: new Date(),
+      deliveryState: "delivered",
       ...(ticketChannelId ? { ticketChannelId } : {}),
     })
     .where(

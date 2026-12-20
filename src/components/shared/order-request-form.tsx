@@ -17,6 +17,7 @@ import { useExampleIgn } from "@/lib/example-names";
 const initialState: StoreRequestResult = { ok: false };
 const initialOauthState: AuthResult = { ok: false };
 const DRAFT_KEY = "mz_order_draft";
+const SUBMISSION_KEY = "mz_order_submission";
 
 interface OrderDraft {
   minecraftUsername?: string;
@@ -31,6 +32,27 @@ function readDraft(): OrderDraft {
   } catch {
     return {};
   }
+}
+
+/**
+ * The id of this checkout attempt, sent with the request so that submitting it
+ * again (a double click, a retry after a lost connection, a reload) is the same
+ * order on the server. A different cart, or a finished order, gets a new one.
+ */
+function submissionKeyFor(cart: string): string {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(SUBMISSION_KEY) ?? "null") as { cart?: string; key?: string } | null;
+    if (saved?.cart === cart && saved.key) return saved.key;
+  } catch {
+    /* Nothing usable saved; start a new one. */
+  }
+  const key = crypto.randomUUID();
+  try {
+    window.sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ cart, key }));
+  } catch {
+    /* Session storage unavailable; the key still covers this page view. */
+  }
+  return key;
 }
 
 export function OrderRequestForm({
@@ -59,6 +81,9 @@ export function OrderRequestForm({
   const [confirmingSwitch, setConfirmingSwitch] = useState(false);
   // Values typed before a "Connect Discord" hop survive the OAuth redirect.
   const [draft] = useState<OrderDraft>(readDraft);
+  const cartItems = JSON.stringify(items.map(({ slug, qty }) => ({ slug, qty })));
+  const [submissionKey, setSubmissionKey] = useState("");
+  useEffect(() => setSubmissionKey(submissionKeyFor(cartItems)), [cartItems]);
   const { toast } = useToast();
 
   useEffect(() => {
@@ -125,6 +150,11 @@ export function OrderRequestForm({
     if (handledState.current === state) return;
     handledState.current = state;
     if (state.ok) {
+      try {
+        window.sessionStorage.removeItem(SUBMISSION_KEY);
+      } catch {
+        /* Session storage unavailable; there is nothing to forget. */
+      }
       clear();
       onOrderSubmitted?.();
       if (state.message) toast(state.message, "success");
@@ -240,7 +270,8 @@ export function OrderRequestForm({
       )}
 
       <form action={formAction} className="store-request-form mt-5 space-y-4 border-t pt-5">
-        <input type="hidden" name="items" value={JSON.stringify(items.map(({ slug, qty }) => ({ slug, qty })))} />
+        <input type="hidden" name="items" value={cartItems} />
+        <input type="hidden" name="submissionKey" value={submissionKey} />
         <input type="hidden" name="creatorCode" value={appliedCode?.ok ? appliedCode.code ?? "" : ""} />
         <div className="hidden" aria-hidden="true">
           <label htmlFor="website">Website</label>
