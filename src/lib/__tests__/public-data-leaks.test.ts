@@ -94,8 +94,8 @@ describe("news listings", () => {
   const content = read("../data/content.ts");
   const list = between(content, "async function loadNews", "export const getArticle");
 
-  test("the listing byline never names the Web Dev rank", () => {
-    assert.match(list, /bylineRole\(normalizeRoleKey\(liveProfile\.role\)\)/);
+  test("the listing byline never names the Web Dev rank, or a hidden staff member's", () => {
+    assert.match(list, /bylineRole\(normalizeRoleKey\(liveProfile\.role\), liveProfile\.staffHidden\)/);
     assert.doesNotMatch(list, /\broleLabel\(normalizeRoleKey/);
     assert.match(list, /publicRoleLabel\(row\.author_role \?\? null\) \?\? publicRoleLabel\(row\.discord_author_role \?\? null\) \?\? "News Publisher"/);
     assert.match(content, /publicRoleLabel\(row\.authorRole\) \?\? publicRoleLabel\(row\.discordAuthorRole\) \?\? "News Publisher"/);

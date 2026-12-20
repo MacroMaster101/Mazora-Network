@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import { FileText } from "lucide-react";
 import { NEWS_PERMISSION_KEY } from "@/lib/auth/permissions";
 import { requireModuleAccess } from "@/lib/auth/require-module";
-import { roleLabel } from "@/lib/auth/roles";
+import { getSessionUserId } from "@/lib/auth";
+import { bylineRole } from "@/lib/data/content";
+import { hiddenStaffIds } from "@/lib/data/staff-visibility";
 import { getAdminNews } from "@/lib/data/news-admin";
 import { getAnnouncementsChannelId, getDiscordBotToken } from "@/lib/discord";
 import { DashHeader } from "@/components/dashboard/dash-ui";
@@ -14,6 +16,8 @@ export const metadata: Metadata = { title: "News · Admin" };
 export default async function AdminNewsPage() {
   const session = await requireModuleAccess(NEWS_PERMISSION_KEY, "/admin/news");
 
+  const userId = await getSessionUserId();
+  const staffHidden = userId ? (await hiddenStaffIds([userId])).has(userId) : true;
   const data = await getAdminNews();
   const channelId = getAnnouncementsChannelId();
   const syncConfigured = Boolean(getDiscordBotToken() && channelId);
@@ -47,7 +51,7 @@ export default async function AdminNewsPage() {
         channelId={channelId ?? undefined}
         defaultPublisher={{
           name: session.displayName ?? session.username ?? "Mazora Staff",
-          role: roleLabel(session.role),
+          role: bylineRole(session.role, staffHidden),
           avatarUrl: session.avatarUrl,
         }}
       />

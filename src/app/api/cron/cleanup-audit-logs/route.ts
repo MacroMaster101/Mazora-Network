@@ -24,7 +24,7 @@ export async function GET(request: Request) {
     result = await cleanupExpiredAuditLogs();
   } catch (error) {
     console.error("Audit log cleanup cron failed", error);
-    result = { ok: false, deleted: 0, message: "The cleanup could not run." };
+    result = { ok: false, deleted: 0, partial: false, message: "The cleanup could not run." };
   }
 
   return NextResponse.json(result, {

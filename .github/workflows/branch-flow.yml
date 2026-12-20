@@ -2,7 +2,8 @@ name: Branch flow
 
 # Changes reach main only through Dev: feature branches -> Dev -> main.
 # Rulesets cannot restrict which branch a pull request comes from, so this
-# check does, and the main ruleset requires it.
+# check does, and the main ruleset requires it. The branch name alone is not
+# enough: a fork can have a branch called Dev too, so the repository has to match.
 
 on:
   pull_request:
@@ -21,7 +22,14 @@ jobs:
           # Through env, never interpolated into the script: branch names are
           # chosen by whoever opens the pull request.
           HEAD_REF: ${{ github.head_ref }}
+          # Empty when the fork has been deleted, which is refused like any other.
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
         run: |
+          if [ -z "$HEAD_REPO" ] || [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+            echo "::error::Pull requests into main must come from this repository's Dev branch, not from a fork. Open it against Dev instead."
+            exit 1
+          fi
           if [ "$HEAD_REF" != "Dev" ]; then
             echo "::error::Pull requests into main must come from Dev (this one comes from '$HEAD_REF'). Open it against Dev instead."
             exit 1

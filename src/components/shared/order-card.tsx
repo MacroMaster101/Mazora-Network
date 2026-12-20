@@ -68,6 +68,14 @@ export function OrderCard({ order, showBuyer = false, actions }: { order: StoreO
         </dl>
       )}
 
+      {showBuyer && "deliveryState" in order && order.deliveryState !== "delivered" && (
+        <p className="mt-4 rounded-lg border border-warning/35 bg-warning/10 p-3 text-xs leading-relaxed text-warning">
+          {order.deliveryState === "failed"
+            ? "Discord refused this request, so it is not in the staff channel. The buyer was asked to send it again."
+            : "Discord did not confirm receiving this request, so it may be missing from the staff channel. Handle it here if it is."}
+        </p>
+      )}
+
       <ul className="mt-4 space-y-2 border-t border-line pt-4">
         {order.items.length === 0 ? (
           <li className="text-sm text-muted">No line items were recorded for this order.</li>

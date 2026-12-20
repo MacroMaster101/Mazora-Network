@@ -12,6 +12,11 @@
     "lint": "eslint . --max-warnings=0",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\"",
+    "local:db": "tsx scripts/local/run.ts db",
+    "local:dev": "tsx scripts/local/run.ts dev",
+    "local:stop": "tsx scripts/local/run.ts stop",
+    "test:db": "tsx scripts/db-test/run.ts",
+    "test:browser": "playwright test",
     "db:generate": "drizzle-kit generate",
     "db:apply": "tsx --env-file=.env scripts/apply-sql.ts",
     "db:seed:store": "tsx --env-file=.env scripts/seed-store.ts",
@@ -28,7 +33,7 @@
     "@vercel/speed-insights": "^2.0.0",
     "drizzle-orm": "^0.45.2",
     "lucide-react": "^0.468.0",
-    "next": "^15.5.28",
+    "next": "^15.5.31",
     "postgres": "^3.4.9",
     "react": "19.0.0",
     "react-dom": "19.0.0",
@@ -38,13 +43,14 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.6",
+    "@playwright/test": "^1.60.0",
     "@types/node": "^22.10.2",
     "@types/react": "^19.0.3",
     "@types/react-dom": "^19.0.2",
     "autoprefixer": "^10.4.20",
     "drizzle-kit": "^0.31.10",
     "eslint": "^9.39.5",
-    "eslint-config-next": "^15.5.28",
+    "eslint-config-next": "^15.5.31",
     "fill-range": "^7.1.1",
     "postcss": "^8.5.25",
     "tailwindcss": "^3.4.17",
@@ -56,7 +62,7 @@
       "postcss": "^8.5.25"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.5"
+      "minimatch": "^11.0.8"
     },
     "sharp": "^0.35.5",
     "esbuild": "^0.25.0",

@@ -69,14 +69,27 @@ async function botRequest(
   return { ok: response.ok, status: response.status, json };
 }
 
-/** Posts a message to a channel as the bot. Returns true when Discord accepted it. */
+/** A refusal means it did not happen; a 5xx means nobody knows. */
+const refusedOrUncertain = (status: number) => (status >= 500 ? "uncertain" : "rejected");
+
+/**
+ * Posts a store order to the staff channel as the bot. `nonce` (at most 25
+ * characters) makes a repeat within a few minutes return the first message
+ * instead of posting a second. Throws when Discord did not answer.
+ */
 export async function sendBotChannelMessage(
   config: DiscordBotConfig,
   payload: Record<string, unknown>,
-): Promise<boolean> {
-  const result = await botRequest(config.token, `/channels/${config.ordersChannelId}/messages`, payload);
-  if (!result.ok) console.error("Discord bot channel message failed", result.status, result.json);
-  return result.ok;
+  nonce: string,
+): Promise<{ state: "delivered" | "rejected" | "uncertain"; messageId: string | null }> {
+  const result = await botRequest(config.token, `/channels/${config.ordersChannelId}/messages`, {
+    ...payload,
+    nonce,
+    enforce_nonce: true,
+  });
+  if (result.ok) return { state: "delivered", messageId: (result.json as { id?: string } | null)?.id ?? null };
+  console.error("Discord bot channel message failed", result.status, result.json);
+  return { state: refusedOrUncertain(result.status), messageId: null };
 }
 
 /**
@@ -307,12 +320,15 @@ export interface StoreTicketOptions {
 
 /**
  * Creates the private per-order ticket channel: hidden from @everyone, visible
- * to the buyer, the store-staff role and the bot. Returns null when Discord
- * refuses (missing Manage Channels, wrong category id, category full…).
+ * to the buyer, the store-staff role and the bot.
+ *
+ * "rejected" is Discord refusing (missing Manage Channels, wrong category id,
+ * category full…). "uncertain" is no usable answer: the channel may exist, so
+ * look for it with findStoreTicketChannel before creating another.
  */
 export async function createStoreTicketChannel(
   options: StoreTicketOptions,
-): Promise<{ id: string } | null> {
+): Promise<{ state: "created"; id: string } | { state: "rejected" | "uncertain" }> {
   const overwrites: { id: string; type: number; allow: string; deny: string }[] = [
     // type 0 = role. The @everyone role always shares the guild's id.
     { id: options.guildId, type: 0, allow: "0", deny: VIEW_CHANNEL },
@@ -328,20 +344,48 @@ export async function createStoreTicketChannel(
     overwrites.push({ id: options.botApplicationId, type: 1, allow: TICKET_MEMBER_PERMISSIONS, deny: "0" });
   }
 
-  const res = await botRequest(options.token, `/guilds/${options.guildId}/channels`, {
+  let res;
+  try {
+    res = await botRequest(options.token, `/guilds/${options.guildId}/channels`, {
     name: ticketChannelName(options.reference, options.customerName),
     type: 0,
     parent_id: options.categoryId,
-    topic: `Mazora store order ${options.reference} · buyer ${options.customerName}`.slice(0, 1024),
+    topic: `${ticketTopicPrefix(options.reference)} buyer ${options.customerName}`.slice(0, 1024),
     permission_overwrites: overwrites,
-  });
+    });
+  } catch (error) {
+    console.error("Discord did not answer a ticket channel request", error);
+    return { state: "uncertain" };
+  }
 
   const id = (res.json as { id?: string } | null)?.id;
   if (!res.ok || !id) {
     console.error("Discord ticket channel could not be created", res.status, res.json);
-    return null;
+    return { state: res.ok ? "uncertain" : refusedOrUncertain(res.status) };
   }
-  return { id };
+  return { state: "created", id };
+}
+
+/** Starts every ticket's topic, which is how a ticket is found again by its order. */
+const ticketTopicPrefix = (reference: string) => `Mazora store order ${reference} ·`;
+
+/** The ticket already open for an order. "unknown" when Discord could not say. */
+export async function findStoreTicketChannel(
+  token: string,
+  guildId: string,
+  reference: string,
+): Promise<{ state: "found"; id: string } | { state: "none" | "unknown" }> {
+  try {
+    const res = await botRequest(token, `/guilds/${guildId}/channels`, undefined, "GET");
+    if (!res.ok || !Array.isArray(res.json)) return { state: "unknown" };
+    const ticket = (res.json as { id: string; topic?: string | null }[]).find((channel) =>
+      channel.topic?.startsWith(ticketTopicPrefix(reference)),
+    );
+    return ticket ? { state: "found", id: ticket.id } : { state: "none" };
+  } catch (error) {
+    console.error("Discord's channel list could not be read", error);
+    return { state: "unknown" };
+  }
 }
 
 /** Posts to an arbitrary channel as the bot (ticket channels, not just orders). */

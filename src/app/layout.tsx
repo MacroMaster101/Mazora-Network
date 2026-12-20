@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { after } from "next/server";
-import { Bricolage_Grotesque, Inter, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import { ConsentedAnalytics } from "@/components/shared/consented-analytics";
 import { site } from "@/lib/site";
 import { Providers } from "./providers";
@@ -14,6 +14,7 @@ import { getActivePublicDiscountAlerts } from "@/lib/data/creator-codes";
 import { RoleCatalogBootstrap } from "@/components/auth/role-catalog-bootstrap";
 import { FloatingDiscountAlert, ServiceNotice } from "@/components/shared";
 import { isDatabaseDown } from "@/lib/data/service-health";
+import "@/styles/fonts.css";
 import "@/styles/globals.css";
 import "@/styles/world-themes.css";
 import "@/styles/light-theme.css";
@@ -23,6 +24,11 @@ import "@/styles/light-theme.css";
   already reads; the Segoe UI / Cascadia stacks declared there stay on as the
   fallback list, which is all that rendered while these were missing.
 
+  The files are in src/fonts (SIL Open Font License) instead of coming from
+  next/font/google, which downloads them on every build: a build without access
+  to Google Fonts failed. These are the Latin files; fonts.css declares the rest
+  and globals.css joins the two into --font-display, --font-sans and --font-mono.
+
   next/font self-hosts the files and emits no request to Google, and
   display: "swap" means text paints in the fallback immediately rather than
   blocking on the download — so the Lighthouse work these were removed for is
@@ -30,9 +36,24 @@ import "@/styles/light-theme.css";
   for everyone: "Segoe UI Variable" exists only on Windows, so Mac, Android and
   iOS visitors each fell through to a different system face.
 */
-const display = Bricolage_Grotesque({ subsets: ["latin"], variable: "--font-display", display: "swap" });
-const sans = Inter({ subsets: ["latin"], variable: "--font-sans", display: "swap" });
-const mono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono", display: "swap" });
+const display = localFont({
+  src: "../fonts/bricolage-grotesque-latin-wght-normal.woff2",
+  weight: "200 800",
+  variable: "--font-display-latin",
+  display: "swap",
+});
+const sans = localFont({
+  src: "../fonts/inter-latin-wght-normal.woff2",
+  weight: "100 900",
+  variable: "--font-sans-latin",
+  display: "swap",
+});
+const mono = localFont({
+  src: "../fonts/jetbrains-mono-latin-wght-normal.woff2",
+  weight: "100 800",
+  variable: "--font-mono-latin",
+  display: "swap",
+});
 
 /**
  * The default social card. 1200×630 is the size Discord, X and Facebook all

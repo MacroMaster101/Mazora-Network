@@ -10,7 +10,7 @@ import {
   type DiscordRole,
 } from "@/lib/discord";
 import { profilesByBylineName, publicRoleLabel } from "@/lib/data/content";
-import { INTERNAL_ROLE } from "@/lib/auth/roles";
+import { INTERNAL_ROLE, isStaff, normalizeRoleKey } from "@/lib/auth/roles";
 
 function discordAvatarUrl(message: DiscordMessage, guildId?: string | null): string | undefined {
   const userId = message.author?.id;
@@ -63,15 +63,19 @@ async function enrichPatchAuthors(
   return patches.map((patch) => {
     const profile = profiles.get(patch.author.trim().toLowerCase());
     if (!profile) return patch;
+    // Their rank is not public, whether it comes from the site or from Discord.
+    const hidden = profile.staffHidden && isStaff(normalizeRoleKey(profile.role ?? "member"));
     return {
       ...patch,
       author: preferWebsiteProfile ? (profile.displayName || profile.username) : patch.author,
       authorAvatar: preferWebsiteProfile
         ? (profile.avatarUrl ?? patch.authorAvatar)
         : (patch.authorAvatar ?? profile.avatarUrl ?? undefined),
-      authorRole: preferWebsiteProfile
-        ? (profileRoleLabel(profile.role) ?? patch.authorRole)
-        : patch.authorRole,
+      authorRole: hidden
+        ? "Official Team"
+        : preferWebsiteProfile
+          ? (profileRoleLabel(profile.role) ?? patch.authorRole)
+          : patch.authorRole,
     };
   });
 }

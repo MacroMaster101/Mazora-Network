@@ -21,7 +21,7 @@ export async function GET(request: Request) {
     result = await cleanupUnconfirmedAccounts();
   } catch (error) {
     console.error("Unconfirmed cleanup cron failed", error);
-    result = { ok: false, scanned: 0, deleted: 0, message: "The cleanup could not run." };
+    result = { ok: false, scanned: 0, deleted: 0, skipped: 0, failed: 0, partial: false, message: "The cleanup could not run." };
   }
 
   return NextResponse.json(result, {

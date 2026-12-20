@@ -165,6 +165,20 @@ export async function createStandaloneInvoiceAction(
           sortOrder: index,
         })),
       );
+
+      // Same transaction, so an invoice cannot exist without its audit entry,
+      // and a failed entry is not reported as a failed invoice that was saved.
+      await tx.insert(schema.auditLogs).values({
+        action: "store.invoice.create",
+        targetType: "invoice",
+        targetId: invoice.id,
+        metadata: {
+          by: session.username,
+          invoiceNo: parsed.data.invoiceNo,
+          buyer: parsed.data.buyerName,
+          lines: parsed.data.items.length,
+        },
+      });
     });
   } catch (error) {
     console.error("Failed to create invoice", error);
@@ -173,18 +187,6 @@ export async function createStandaloneInvoiceAction(
     }
     return { ok: false, message: "The invoice could not be created." };
   }
-
-  await db.insert(schema.auditLogs).values({
-    action: "store.invoice.create",
-    targetType: "invoice",
-    targetId: null,
-    metadata: {
-      by: session.username,
-      invoiceNo: parsed.data.invoiceNo,
-      buyer: parsed.data.buyerName,
-      lines: parsed.data.items.length,
-    },
-  });
 
   revalidatePath("/admin/orders");
   return { ok: true, message: `Invoice ${parsed.data.invoiceNo} created.` };
@@ -246,24 +248,25 @@ export async function saveInvoiceDetailsAction(
   };
 
   try {
-    await db
-      .insert(schema.siteSettings)
-      .values({ settingKey: STORE_INVOICE_DETAILS_KEY, settingValue: value })
-      .onConflictDoUpdate({
-        target: schema.siteSettings.settingKey,
-        set: { settingValue: value, updatedAt: new Date() },
+    await db.transaction(async (tx) => {
+      await tx
+        .insert(schema.siteSettings)
+        .values({ settingKey: STORE_INVOICE_DETAILS_KEY, settingValue: value })
+        .onConflictDoUpdate({
+          target: schema.siteSettings.settingKey,
+          set: { settingValue: value, updatedAt: new Date() },
+        });
+      await tx.insert(schema.auditLogs).values({
+        action: "store.invoice_details.update",
+        targetType: "site_setting",
+        targetId: null,
+        metadata: { by: session.username, before, after: value },
       });
+    });
   } catch (error) {
     console.error("Failed to save invoice details", error);
     return { ok: false, message: "The invoice details could not be saved." };
   }
-
-  await db.insert(schema.auditLogs).values({
-    action: "store.invoice_details.update",
-    targetType: "site_setting",
-    targetId: null,
-    metadata: { by: session.username, before, after: value },
-  });
 
   revalidatePath("/admin/orders");
   return { ok: true, message: "Invoice details saved." };

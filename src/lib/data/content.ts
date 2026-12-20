@@ -23,6 +23,7 @@ import type {
 import { INTERNAL_ROLE, normalizeRoleKey, publicRole, roleLabel } from "@/lib/auth/roles";
 import { getDb, schema } from "@/lib/db/client";
 import { publicVoterName } from "@/lib/data/directory-merge";
+import { hiddenStaffIds } from "@/lib/data/staff-visibility";
 import { getRegistrationCounts } from "@/lib/data/event-registrations";
 import { effectiveEventStatus, isKnownEventStatus } from "@/lib/events/status";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
@@ -336,7 +337,12 @@ function estimateNewsReadMinutes(content: string): number {
  * snapshot re-saved. Discord-imported articles have no linked authorId and
  * keep using the stored discordAuthor snapshot, same as before.
  */
-type LiveAuthorProfile = { avatarUrl: string | null; displayName: string | null; username: string | null; role?: string | null } | null;
+type LiveAuthorProfile = { avatarUrl: string | null; displayName: string | null; username: string | null; role?: string | null; staffHidden?: boolean } | null;
+
+/** Whether the joined author is staff hidden from the public (see publicRole). */
+const LIVE_STAFF_HIDDEN = sql<boolean | null>`(select (u.raw_app_meta_data -> 'staff_public') = 'false'::jsonb from auth.users u where u.id = ${schema.newsArticles.authorId})`;
+
+type BylineProfile = { avatarUrl: string | null; displayName: string | null; username: string; role: string | null; staffHidden: boolean };
 
 /**
  * Profiles looked up by byline name, keyed lowercase.
@@ -350,8 +356,8 @@ type LiveAuthorProfile = { avatarUrl: string | null; displayName: string | null;
  */
 export async function profilesByBylineName(
   names: string[],
-): Promise<Map<string, { avatarUrl: string | null; displayName: string | null; username: string; role: string | null }>> {
-  const map = new Map<string, { avatarUrl: string | null; displayName: string | null; username: string; role: string | null }>();
+): Promise<Map<string, BylineProfile>> {
+  const map = new Map<string, BylineProfile>();
   const wanted = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
   if (wanted.length === 0) return map;
 
@@ -360,14 +366,16 @@ export async function profilesByBylineName(
   try {
     const { data } = await admin
       .from("profiles")
-      .select("username, display_name, avatar_url, role")
+      .select("user_id, username, display_name, avatar_url, role")
       .in("username", wanted);
+    const hidden = await hiddenStaffIds((data ?? []).map((row) => String(row.user_id)));
     for (const row of data ?? []) {
       map.set(String(row.username).toLowerCase(), {
         avatarUrl: row.avatar_url ?? null,
         displayName: row.display_name ?? null,
         username: String(row.username),
         role: row.role ?? null,
+        staffHidden: hidden.has(String(row.user_id)),
       });
     }
   } catch {
@@ -376,9 +384,9 @@ export async function profilesByBylineName(
   return map;
 }
 
-/** A byline never names the internal Web Dev rank; its holders publish as "News Publisher". */
-function bylineRole(role: string): string {
-  return publicRole(role) === role ? roleLabel(role) : "News Publisher";
+/** A byline never names the internal Web Dev rank or a hidden staff member's; they publish as "News Publisher". */
+export function bylineRole(role: string, staffHidden = false): string {
+  return publicRole(role, staffHidden) === role ? roleLabel(role) : "News Publisher";
 }
 
 /** A stored byline label, or undefined when it names the internal rank (older snapshots did). */
@@ -419,7 +427,7 @@ function toArticle(row: NewsRow, liveAuthor?: LiveAuthorProfile, { withBody = tr
       ? "Official Newsroom"
       : (liveAuthor?.role
           ? // normalizeRoleKey: profiles.role may still hold the legacy key until migration 055 (removable after).
-          bylineRole(normalizeRoleKey(liveAuthor.role))
+          bylineRole(normalizeRoleKey(liveAuthor.role), liveAuthor.staffHidden)
           : (publicRoleLabel(row.authorRole) ?? publicRoleLabel(row.discordAuthorRole) ?? "News Publisher")),
     authorAvatar: teamByline
       ? (row.teamAvatarUrl ?? "/images/mazora-icon.png")
@@ -478,13 +486,16 @@ async function loadNews(limit?: number): Promise<NewsArticle[]> {
         // moment the author changes their photo, so the current profile wins
         // whenever the article is linked to one.
         const authorIds = [...new Set(publicRows.map((row) => row.author_id).filter(Boolean))];
-        const profileById = new Map<string, { avatar_url: string | null; display_name: string | null; username: string | null; role: string | null }>();
+        const profileById = new Map<string, { avatar_url: string | null; display_name: string | null; username: string | null; role: string | null; staffHidden: boolean }>();
         if (authorIds.length) {
-          const { data: profiles } = await admin
-            .from("profiles")
-            .select("user_id, avatar_url, display_name, username, role")
-            .in("user_id", authorIds);
-          for (const p of profiles ?? []) profileById.set(String(p.user_id), p);
+          const [{ data: profiles }, hidden] = await Promise.all([
+            admin
+              .from("profiles")
+              .select("user_id, avatar_url, display_name, username, role")
+              .in("user_id", authorIds),
+            hiddenStaffIds(authorIds.map(String)),
+          ]);
+          for (const p of profiles ?? []) profileById.set(String(p.user_id), { ...p, staffHidden: hidden.has(String(p.user_id)) });
         }
 
         // Discord imports have no author_id, so the lookup above misses them
@@ -506,7 +517,7 @@ async function loadNews(limit?: number): Promise<NewsArticle[]> {
           const liveById = row.author_id ? profileById.get(String(row.author_id)) : undefined;
           const liveByName = byName.get(String(row.author_name ?? "").trim().toLowerCase());
           const liveProfile = liveById ?? (liveByName
-            ? { avatar_url: liveByName.avatarUrl, display_name: liveByName.displayName, username: liveByName.username, role: liveByName.role }
+            ? { avatar_url: liveByName.avatarUrl, display_name: liveByName.displayName, username: liveByName.username, role: liveByName.role, staffHidden: liveByName.staffHidden }
             : undefined);
           const content = (contentBySlug.get(String(row.slug)) ?? "").replace(/\r\n?/g, "\n");
           return {
@@ -525,7 +536,7 @@ async function loadNews(limit?: number): Promise<NewsArticle[]> {
               ? "Official Newsroom"
               : (liveProfile?.role
                   ? // normalizeRoleKey: legacy key until migration 055 (removable after).
-                  bylineRole(normalizeRoleKey(liveProfile.role))
+                  bylineRole(normalizeRoleKey(liveProfile.role), liveProfile.staffHidden)
                   : (publicRoleLabel(row.author_role ?? null) ?? publicRoleLabel(row.discord_author_role ?? null) ?? "News Publisher")),
             authorAvatar: teamByline
               ? (row.team_avatar_url ?? "/images/mazora-icon.png")
@@ -553,6 +564,7 @@ async function loadNews(limit?: number): Promise<NewsArticle[]> {
         liveDisplayName: schema.profiles.displayName,
         liveUsername: schema.profiles.username,
         liveRole: schema.profiles.role,
+        liveStaffHidden: LIVE_STAFF_HIDDEN,
       })
       .from(schema.newsArticles)
       .leftJoin(schema.profiles, eq(schema.newsArticles.authorId, schema.profiles.userId))
@@ -574,6 +586,7 @@ async function loadNews(limit?: number): Promise<NewsArticle[]> {
         displayName: row.liveDisplayName ?? fallback?.displayName ?? null,
         username: row.liveUsername ?? fallback?.username ?? null,
         role: row.liveRole ?? fallback?.role ?? null,
+        staffHidden: row.liveStaffHidden ?? fallback?.staffHidden ?? false,
       }, { withBody: false });
     });
   } catch {
@@ -593,6 +606,7 @@ async function loadArticle(slug: string): Promise<NewsArticle | null> {
         liveDisplayName: schema.profiles.displayName,
         liveUsername: schema.profiles.username,
         liveRole: schema.profiles.role,
+        liveStaffHidden: LIVE_STAFF_HIDDEN,
       })
       .from(schema.newsArticles)
       .leftJoin(schema.profiles, eq(schema.newsArticles.authorId, schema.profiles.userId))
@@ -614,6 +628,7 @@ async function loadArticle(slug: string): Promise<NewsArticle | null> {
       displayName: row.liveDisplayName ?? fallback?.displayName ?? null,
       username: row.liveUsername ?? fallback?.username ?? null,
       role: row.liveRole ?? fallback?.role ?? null,
+      staffHidden: row.liveStaffHidden ?? fallback?.staffHidden ?? false,
     });
   } catch (error) {
     console.error("Failed to load article:", error);
@@ -640,6 +655,7 @@ async function loadRelatedArticles(slug: string, category: string): Promise<News
         liveDisplayName: schema.profiles.displayName,
         liveUsername: schema.profiles.username,
         liveRole: schema.profiles.role,
+        liveStaffHidden: LIVE_STAFF_HIDDEN,
       })
       .from(schema.newsArticles)
       .leftJoin(schema.profiles, eq(schema.newsArticles.authorId, schema.profiles.userId))
@@ -663,6 +679,7 @@ async function loadRelatedArticles(slug: string, category: string): Promise<News
         displayName: row.liveDisplayName ?? fallback?.displayName ?? null,
         username: row.liveUsername ?? fallback?.username ?? null,
         role: row.liveRole ?? fallback?.role ?? null,
+        staffHidden: row.liveStaffHidden ?? fallback?.staffHidden ?? false,
       });
     });
   } catch (error) {

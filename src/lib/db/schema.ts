@@ -317,6 +317,15 @@ export const orders = pgTable("orders", {
   handledBy: text("handled_by"),
   handledAt: timestamp("handled_at", { withTimezone: true }),
   ticketChannelId: text("ticket_channel_id"),
+  // --- durable delivery (091) ---
+  /** Whether the staff message reached Discord: pending | delivered | failed | uncertain. */
+  deliveryState: text("delivery_state").notNull().default("delivered"),
+  /** One per checkout attempt, so a repeated submit is the same order. */
+  submissionKey: uuid("submission_key"),
+  discordMessageId: text("discord_message_id"),
+  /** Held by the Confirm press that is opening the ticket channel. */
+  ticketClaimToken: uuid("ticket_claim_token"),
+  ticketClaimedUntil: timestamp("ticket_claimed_until", { withTimezone: true }),
   // --- creator codes (021) ---
   /** Null after the code is deleted; the text snapshot below survives. */
   creatorCodeId: uuid("creator_code_id"),
@@ -335,6 +344,8 @@ export const orders = pgTable("orders", {
   ownerIdx: index("orders_owner_idx").on(t.userId, t.createdAt.desc()),
   creatorCodeIdx: index("orders_creator_code_idx").on(t.creatorCodeId).where(sql`${t.creatorCodeId} is not null`),
   referenceIdx: uniqueIndex("orders_reference_idx").on(t.reference).where(sql`${t.reference} is not null`),
+  submissionKeyIdx: uniqueIndex("orders_submission_key_idx").on(t.userId, t.submissionKey).where(sql`${t.submissionKey} is not null`),
+  deliveryStateCheck: check("orders_delivery_state_check", sql`${t.deliveryState} in ('pending', 'delivered', 'failed', 'uncertain')`),
   statusIdx: index("orders_status_idx").on(t.status, t.createdAt.desc()),
   statusCheck: check("orders_status_check", sql`${t.status} in ('pending', 'confirmed', 'rejected', 'awaiting_discord_join', 'completed')`),
   amountsCheck: check("orders_amounts_nonneg", sql`${t.totalAmount} >= 0 and (${t.subtotalAmount} is null or ${t.subtotalAmount} >= 0) and ${t.discountAmount} >= 0`),
@@ -640,10 +651,36 @@ export const securityAlerts = pgTable(
     label: text("label"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     sentAt: timestamp("sent_at", { withTimezone: true }),
+    // --- leased delivery (091) ---
+    claimToken: uuid("claim_token"),
+    claimedUntil: timestamp("claimed_until", { withTimezone: true }),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
+    emailedAt: timestamp("emailed_at", { withTimezone: true }),
+    gaveUpAt: timestamp("gave_up_at", { withTimezone: true }),
   },
   (t) => ({
     pendingIdx: index("security_alerts_pending_idx").on(t.createdAt).where(sql`${t.sentAt} is null`),
     userIdx: index("security_alerts_user_idx").on(t.userId),
+  }),
+);
+
+/** A role change in progress (091). Read and written by lib/auth/role-change. */
+export const roleChangeIntents = pgTable(
+  "role_change_intents",
+  {
+    userId: uuid("user_id").primaryKey(),
+    token: uuid("token").notNull(),
+    fromRole: text("from_role").notNull(),
+    toRole: text("to_role").notNull(),
+    actorId: uuid("actor_id"),
+    /** pending | uncertain */
+    state: text("state").notNull().default("pending"),
+    startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    stateCheck: check("role_change_intents_state_check", sql`${t.state} in ('pending', 'uncertain')`),
   }),
 );
 

@@ -1,18 +1,21 @@
 "use server";
 
 import { revalidatePath, revalidateTag } from "next/cache";
+import { eq } from "drizzle-orm";
 import { PUBLIC_ROSTER_TAG } from "@/lib/data/accounts";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { getSignInSessionId, hasActiveSession } from "@/lib/auth";
 import { consumeAccountDeletionCode, sendAccountDeletionCode } from "@/lib/auth/account-deletion-proof";
 import { accountHasPassword, confirmSecondStep, passwordMatchesCurrent } from "@/lib/auth/reauth";
+import { getDb, schema } from "@/lib/db/client";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { accountKey, rateLimitShared, throttleAuthAction, throttleCurrentPasswordCheck, tooManyAttemptsMessage } from "@/lib/rate-limit";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { AVATAR_BUCKET } from "@/lib/storage/avatar-bucket";
-import { removeStoredSkinFiles } from "@/lib/storage/skin-files";
+import { cleanUpProfileFiles, lockProfile } from "@/lib/storage/profile-files";
+import { syncProfileMetadata } from "@/lib/auth/profile-metadata";
 import { recordAudit } from "@/lib/audit-log";
 import { cleanupAccountOwnedData } from "@/lib/data/account-deletion";
 import { displayName } from "@/lib/validation/auth";
@@ -110,29 +113,31 @@ export async function disconnectMinecraftAction(
   const auth = await authenticatedUser();
   if (!auth) return { ok: false, message: "You must be signed in to disconnect Minecraft." };
 
-  const admin = getSupabaseAdmin();
-  if (!admin) return { ok: false, message: "Account management is temporarily unavailable." };
+  const db = getDb();
+  if (!db) return { ok: false, message: "Account management is temporarily unavailable." };
 
-  const { error: accountError } = await admin
-    .from("minecraft_accounts")
-    .delete()
-    .eq("user_id", auth.user.id);
-  if (accountError) return { ok: false, message: "Minecraft could not be disconnected. Please try again." };
-
-  await removeStoredSkinFiles(auth.user.id);
-
-  const { data: profile } = await admin
-    .from("profiles")
-    .select("avatar_url")
-    .eq("user_id", auth.user.id)
-    .maybeSingle();
-  const avatarUrl = String(profile?.avatar_url ?? "");
-  const isMcHeadsAvatar = avatarUrl.startsWith("https://mc-heads.net/");
-  const isUploadedSkinAvatar = avatarUrl.includes(`/${AVATAR_BUCKET}/${auth.user.id}/skin-head-`);
-  if (isMcHeadsAvatar || isUploadedSkinAvatar) {
-    await admin.from("profiles").update({ avatar_url: null }).eq("user_id", auth.user.id);
-    await auth.supabase.auth.updateUser({ data: { avatar_url: null } });
+  let released: (string | null)[];
+  try {
+    released = await db.transaction(async (tx) => {
+      const profile = await lockProfile(tx, auth.user.id);
+      const links = await tx
+        .delete(schema.minecraftAccounts)
+        .where(eq(schema.minecraftAccounts.userId, auth.user.id))
+        .returning({ head: schema.minecraftAccounts.skinHeadUrl, raw: schema.minecraftAccounts.rawSkinUrl });
+      const avatarUrl = profile?.avatarUrl ?? "";
+      const isMcHeadsAvatar = avatarUrl.startsWith("https://mc-heads.net/");
+      const isUploadedSkinAvatar = avatarUrl.includes(`/${AVATAR_BUCKET}/${auth.user.id}/skin-head-`);
+      if (isMcHeadsAvatar || isUploadedSkinAvatar) {
+        await tx.update(schema.profiles).set({ avatarUrl: null }).where(eq(schema.profiles.userId, auth.user.id));
+      }
+      return [...links.flatMap((link) => [link.head, link.raw]), avatarUrl];
+    });
+  } catch (error) {
+    console.error("Minecraft could not be disconnected", error);
+    return { ok: false, message: "Minecraft could not be disconnected. Please try again." };
   }
+  await syncProfileMetadata(auth.supabase, auth.user.id);
+  await cleanUpProfileFiles(auth.user.id, released);
 
   // Both shells must be refreshed, not just the member one: staff manage their
   // own profile at /admin/account, and the header + sidebar they see there are

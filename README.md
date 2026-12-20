@@ -75,6 +75,11 @@ Open [http://localhost:3000](http://localhost:3000). Environment variables and a
 | `npm run lint` | Run ESLint with zero warnings allowed |
 | `npm run typecheck` | Run strict TypeScript checking without emitting files |
 | `npm test` | Run the tracked unit tests |
+| `npm run local:db` | Start a local Supabase in Docker with every migration and sample data (see [Local database](#local-database)) |
+| `npm run local:dev` | Run the site on port 3100 against that local Supabase, ignoring `.env` |
+| `npm run local:stop` | Stop the local Supabase and keep its data (`-- --delete` removes it) |
+| `npm run test:db` | Apply every migration to a disposable Postgres and run the transaction, race and access tests against it (see [Database tests](#database-tests)) |
+| `npm run test:browser` | Run the signed-out browser checks against the last `npm run build` (first time: `npx playwright install --only-shell chromium`) |
 | `npm run build` | Create and validate the production build |
 | `npm run start` | Serve a completed production build |
 | `npm run db:generate` | Draft SQL from the Drizzle schema into `drizzle/generated/` (copy what you need into a numbered migration) |
@@ -87,11 +92,11 @@ Open [http://localhost:3000](http://localhost:3000). Environment variables and a
 A few one-off scripts have no npm alias and are run directly. They read `.env` through `tsx`, not `dotenv`:
 
 ```bash
-npx tsx --env-file=.env scripts/seed-gallery.ts --confirm-replace
+npx tsx --env-file=.env scripts/seed-gallery.ts
 npx tsx --env-file=.env scripts/seed-news-preview.ts
 ```
 
-The gallery seeder replaces all existing gallery images and likes, so it requires the explicit confirmation flag shown above. To clear those tables without reseeding, run `npx tsx --env-file=.env scripts/clear-gallery.ts --confirm`.
+The gallery seeder and `scripts/clear-gallery.ts` only ever delete the demo entries the seeder itself wrote, never member uploads. Both print a preview and the name of the database they are pointed at; add `--confirm="<that name>"` to go ahead.
 
 Before handing off a change, run:
 
@@ -179,7 +184,7 @@ a misconfiguration can never silently skip the guard.
 | Job | Runs | Deletes |
 |---|---|---|
 | `/api/cron/discord-news` | Daily 00:00 | Nothing. Imports new announcements from Discord. |
-| `/api/cron/cleanup-unconfirmed` | Daily 03:00 | Sign-ups that never confirmed their email, after **48 hours**. Capped at 100 per run so a backlog cannot exceed the 30s function limit. |
+| `/api/cron/cleanup-unconfirmed` | Daily 03:00 | Sign-ups that never confirmed their email, after **48 hours**. Works through up to 1,000 per run in batches of 100, stopping after 20s; the rest wait for the next run. |
 | `/api/cron/cleanup-notifications` | Daily 03:30 | Notifications the member has **read**, after **30 days**. |
 | `/api/cron/cleanup-audit-logs` | Sundays 04:00 | Audit entries after **365 days**, except the permanent actions below. |
 
@@ -390,6 +395,41 @@ timestamp name instead; either is valid, and timestamps sort after the numbered 
 new migrations still land last. Rename a generated file if you want the sequence kept
 consistent — and if you do, update its `version` in
 `supabase_migrations.schema_migrations` to match, or the CLI will treat it as unapplied.
+
+### Local database
+
+```bash
+npm run local:db    # needs Docker and the Supabase CLI; the first run downloads images
+npm run local:dev   # http://localhost:3100
+```
+
+This is a separate Supabase (`mazora-local`, ports 56420-56424) that is not linked to any
+project, so it can run beside other local projects and cannot reach the live database. Use it
+instead of `supabase start`: migrations `001`-`005` do not match what production got from
+`db:push`, and this applies the differences. Run `local:db` again after adding a migration.
+
+Sample sign-ins for an owner, a moderator and a member are written to
+`.supabase-local/accounts.txt` (ignored by git), and emails the site sends through Supabase
+arrive at <http://127.0.0.1:56424>. `local:dev` blanks every setting in `.env`, so Discord,
+Resend and Redis are off and orders cannot be sent.
+
+### Database tests
+
+`npm run test:db` creates a new database on a local Postgres, applies every migration in
+order, runs `scripts/db-test/*.test.ts` against it, and drops it. The tests cover what unit
+tests cannot: simultaneous requests, interrupted deliveries, rollbacks, and what visitors,
+members, suspended accounts and staff can reach through the Data API. It needs Docker, or
+any Postgres 17 on this machine:
+
+```bash
+docker run --rm -d --name mazora-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:17
+TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm run test:db
+docker stop mazora-test-db
+```
+
+It reads only `TEST_DATABASE_URL` and refuses any host but this machine. Discord, Resend and
+Supabase's HTTP APIs are stand-ins. What production got from `db:push` rather than a
+migration is listed in `scripts/db-test/pushed-changes.ts`.
 
 ### Row level security
 

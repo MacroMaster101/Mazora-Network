@@ -1,6 +1,8 @@
 "use server";
 
+import { randomInt } from "node:crypto";
 import sharp from "sharp";
+import { eq } from "drizzle-orm";
 import { revalidatePath, revalidateTag } from "next/cache";
 import { PUBLIC_ROSTER_TAG } from "@/lib/data/accounts";
 import { hasActiveSession } from "@/lib/auth";
@@ -9,7 +11,9 @@ import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { throttleAuthAction } from "@/lib/rate-limit";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { AVATAR_BUCKET, ensureAvatarBucket } from "@/lib/storage/avatar-bucket";
-import { removeStoredSkinFiles } from "@/lib/storage/skin-files";
+import { cleanUpProfileFiles, lockProfile } from "@/lib/storage/profile-files";
+import { syncProfileMetadata } from "@/lib/auth/profile-metadata";
+import { getDb, schema } from "@/lib/db/client";
 import { SKIN_MAX_BYTES, cropAndCompositeHead, validateSkinBytes } from "@/lib/skins/process";
 import { IGN_PATTERN, ignAvailability, linkMinecraftIgn } from "@/lib/minecraft/link";
 import { SHARP_INPUT } from "@/lib/image-limits";
@@ -97,7 +101,7 @@ export async function linkMinecraftUsernameAction(
     };
   }
 
-  const linked = await linkMinecraftIgn(admin, user.id, username);
+  const linked = await linkMinecraftIgn(user.id, username);
   if (!linked.ok) {
     return {
       ok: false,
@@ -106,10 +110,8 @@ export async function linkMinecraftUsernameAction(
     };
   }
 
-  const supabase = await createSupabaseServerClient();
-  if (supabase) {
-    await supabase.auth.updateUser({ data: { username, avatar_url: linked.avatarUrl } });
-  }
+  await syncProfileMetadata(await createSupabaseServerClient(), user.id);
+  await cleanUpProfileFiles(user.id, [linked.previousAvatarUrl]);
 
   revalidatePath("/dashboard", "layout");
   revalidatePath("/dashboard/settings");
@@ -224,7 +226,9 @@ export async function uploadMinecraftSkinAction(
     return skinUnprocessable;
   }
 
-  const timestamp = Date.now();
+  // Digits only: the raw file is found from the head's name (minecraft/skin.ts).
+  // Three random ones keep two uploads in the same millisecond apart.
+  const timestamp = `${Date.now()}${String(randomInt(1000)).padStart(3, "0")}`;
   const rawPath = `${user.id}/skin-raw-${timestamp}.png`;
   const headPath = `${user.id}/skin-head-${timestamp}.png`;
 
@@ -241,34 +245,48 @@ export async function uploadMinecraftSkinAction(
     upsert: false,
   });
   if (headUploadError) {
-    await admin.storage.from(AVATAR_BUCKET).remove([rawPath]);
+    const { error: removeError } = await admin.storage.from(AVATAR_BUCKET).remove([rawPath]);
+    if (removeError) console.error("A failed skin upload could not be removed", removeError);
     return { ok: false, message: "The skin could not be processed. Please try again." };
   }
 
   const { data: rawPublicUrl } = admin.storage.from(AVATAR_BUCKET).getPublicUrl(rawPath);
   const { data: headPublicUrl } = admin.storage.from(AVATAR_BUCKET).getPublicUrl(headPath);
-  const now = new Date().toISOString();
+  const uploaded = [headPublicUrl.publicUrl, rawPublicUrl.publicUrl];
 
-  await admin
-    .from("minecraft_accounts")
-    .update({
-      skin_head_url: headPublicUrl.publicUrl,
-      raw_skin_url: rawPublicUrl.publicUrl,
-      updated_at: now,
-    })
-    .eq("user_id", user.id);
-
-  await admin
-    .from("profiles")
-    .update({ avatar_url: headPublicUrl.publicUrl, updated_at: now })
-    .eq("user_id", user.id);
-
-  const supabase = await createSupabaseServerClient();
-  if (supabase) {
-    await supabase.auth.updateUser({ data: { avatar_url: headPublicUrl.publicUrl } });
+  // Both rows together, so two uploads at once cannot leave the profile on one
+  // skin and the player record on the other.
+  let replaced: (string | null)[] | null = null;
+  try {
+    replaced = (await getDb()?.transaction(async (tx) => {
+      const profile = await lockProfile(tx, user.id);
+      const [link] = await tx
+        .select({ head: schema.minecraftAccounts.skinHeadUrl, raw: schema.minecraftAccounts.rawSkinUrl })
+        .from(schema.minecraftAccounts)
+        .where(eq(schema.minecraftAccounts.userId, user.id))
+        .for("update");
+      if (!profile || !link) return null;
+      const updatedAt = new Date();
+      await tx
+        .update(schema.minecraftAccounts)
+        .set({ skinHeadUrl: headPublicUrl.publicUrl, rawSkinUrl: rawPublicUrl.publicUrl, updatedAt })
+        .where(eq(schema.minecraftAccounts.userId, user.id));
+      await tx
+        .update(schema.profiles)
+        .set({ avatarUrl: headPublicUrl.publicUrl, updatedAt })
+        .where(eq(schema.profiles.userId, user.id));
+      return [link.head, link.raw, profile.avatarUrl];
+    })) ?? null;
+  } catch (error) {
+    console.error("An uploaded skin could not be saved", error);
+  }
+  if (!replaced) {
+    await cleanUpProfileFiles(user.id, uploaded);
+    return { ok: false, message: "The skin could not be saved. Please try again." };
   }
 
-  await removeStoredSkinFiles(user.id, [rawPath, headPath]);
+  await syncProfileMetadata(await createSupabaseServerClient(), user.id);
+  await cleanUpProfileFiles(user.id, replaced);
 
   revalidatePath("/dashboard", "layout");
   revalidatePath("/dashboard/settings");
@@ -299,35 +317,35 @@ export async function removeMinecraftSkinAction(
   const admin = getSupabaseAdmin();
   if (!admin) return { ok: false, message: "Skin management is temporarily unavailable." };
 
-  const { data: mcAccount } = await admin
-    .from("minecraft_accounts")
-    .select("id, skin_head_url")
-    .eq("user_id", user.id)
-    .maybeSingle();
-  if (!mcAccount?.skin_head_url) {
-    return { ok: false, message: "No uploaded skin to remove." };
+  let removed: (string | null)[] | null;
+  try {
+    removed = (await getDb()?.transaction(async (tx) => {
+      const profile = await lockProfile(tx, user.id);
+      const [link] = await tx
+        .select({ head: schema.minecraftAccounts.skinHeadUrl, raw: schema.minecraftAccounts.rawSkinUrl })
+        .from(schema.minecraftAccounts)
+        .where(eq(schema.minecraftAccounts.userId, user.id))
+        .for("update");
+      if (!link?.head) return null;
+      const updatedAt = new Date();
+      await tx
+        .update(schema.minecraftAccounts)
+        .set({ skinHeadUrl: null, rawSkinUrl: null, updatedAt })
+        .where(eq(schema.minecraftAccounts.userId, user.id));
+      if (profile?.avatarUrl?.includes("/skin-head-")) {
+        await tx.update(schema.profiles).set({ avatarUrl: null, updatedAt }).where(eq(schema.profiles.userId, user.id));
+      }
+      return [link.head, link.raw, profile?.avatarUrl ?? null];
+    })) ?? null;
+  } catch (error) {
+    console.error("An uploaded skin could not be removed", error);
+    return { ok: false, message: "The skin could not be removed. Please try again." };
   }
+  if (!removed) return { ok: false, message: "No uploaded skin to remove." };
 
-  await removeStoredSkinFiles(user.id);
-
-  const now = new Date().toISOString();
-  await admin
-    .from("minecraft_accounts")
-    .update({ skin_head_url: null, raw_skin_url: null, updated_at: now })
-    .eq("user_id", user.id);
-
-  const { data: profile } = await admin
-    .from("profiles")
-    .select("avatar_url")
-    .eq("user_id", user.id)
-    .maybeSingle();
-  if (String(profile?.avatar_url ?? "").includes("/skin-head-")) {
-    await admin.from("profiles").update({ avatar_url: null, updated_at: now }).eq("user_id", user.id);
-    const supabase = await createSupabaseServerClient();
-    if (supabase) {
-      await supabase.auth.updateUser({ data: { avatar_url: null } });
-    }
-  }
+  await syncProfileMetadata(await createSupabaseServerClient(), user.id);
+  // The files last: until the rows let go of them they are still being shown.
+  await cleanUpProfileFiles(user.id, removed);
 
   revalidatePath("/dashboard", "layout");
   revalidatePath("/dashboard/settings");

@@ -7,7 +7,8 @@ import { resolveCreatorCode } from "@/lib/creator-code-resolve";
 import { applyCreatorCode } from "@/lib/store-discount";
 import { getGameModes, getProducts } from "@/lib/data/content";
 import { getStoreCategoryConfigs } from "@/lib/data/store-categories";
-import { getDb, schema } from "@/lib/db/client";
+import { deliverOrderMessage, recordOrderDelivery, reserveOrder } from "@/lib/data/order-submission";
+import { getDb } from "@/lib/db/client";
 import {
   getDiscordBotConfig,
   getDiscordBotToken,
@@ -78,6 +79,10 @@ function getWebhookUrl(): string | null {
     return null;
   }
 }
+
+const ORDER_RECEIVED =
+  "Your request is with the Mazora team. A staff member will contact you using your preferred method.";
+const ORDER_NOT_SAVED = "Your request could not be saved, so it was not sent. Nothing was charged; please try again shortly.";
 
 export async function submitStoreRequest(
   _previous: StoreRequestResult,
@@ -161,6 +166,10 @@ export async function submitStoreRequest(
   if (!botConfig && !webhookUrl) {
     return { ok: false, message: "Discord order requests are not configured yet. Please contact Mazora staff." };
   }
+
+  const db = getDb();
+  const userId = await getSessionUserId();
+  if (!db || !userId) return { ok: false, message: ORDER_NOT_SAVED };
 
   const [products, modes] = await Promise.all([getProducts(), getGameModes()]);
   const categoryConfigs = await getStoreCategoryConfigs(modes);
@@ -258,7 +267,6 @@ export async function submitStoreRequest(
     const line = priced.lines[index];
     if (line) item.lineTotal = line.lineSubtotal;
   }
-  const reference = `MZ-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${randomUUID().slice(0, 6).toUpperCase()}`;
   // Only the primary role is pinged. The variable may list several roles that
   // are allowed to action orders; @mentioning all of them on every request
   // would turn a permission grant into a notification storm.
@@ -268,8 +276,39 @@ export async function submitStoreRequest(
   // without the ping, so a member cannot turn the five-per-ten-minutes limit
   // into five pings of the staff role. Asked only when there is a role to ping.
   const alreadyWaiting = staffRoleId
-    ? await hasOrderAwaitingStaff({ userId: await getSessionUserId(), discordId: discord.id })
+    ? await hasOrderAwaitingStaff({ userId, discordId: discord.id })
     : false;
+
+  // Saved BEFORE Discord hears about it: staff can only be told about an order
+  // the site can find again, and a repeated submit finds the first one.
+  const submittedKey = z.uuid().safeParse(formData.get("submissionKey"));
+  let reservation;
+  try {
+    reservation = await reserveOrder(db, {
+      userId,
+      submissionKey: submittedKey.success ? submittedKey.data : randomUUID(),
+      total,
+      subtotal,
+      discount,
+      creatorCodeId,
+      creatorCode: creatorCodeLabel,
+      minecraftUsername: contact.data.minecraftUsername,
+      notes: contact.data.notes,
+      discordId: discord.id,
+      discordUsername: discord.username,
+      items: orderItems,
+    });
+  } catch (error) {
+    console.error("A store order could not be saved", error);
+    return { ok: false, message: ORDER_NOT_SAVED };
+  }
+  if (reservation.kind === "in_progress") {
+    return { ok: false, message: "This request is already being sent. Give it a minute, then check your orders." };
+  }
+  if (reservation.kind === "existing") {
+    return { ok: true, reference: reservation.reference, message: ORDER_RECEIVED };
+  }
+  const { id: orderId, reference } = reservation;
   const pingRoleId = staffRoleId && !alreadyWaiting ? staffRoleId : null;
   const mention = pingRoleId ? `<@&${pingRoleId}>` : undefined;
   const itemLines = orderItems
@@ -339,133 +378,31 @@ export async function submitStoreRequest(
         ]
       : undefined;
 
-  let delivered = false;
-  if (botConfig) {
-    delivered = await sendBotChannelMessage(botConfig, { ...basePayload, components }).catch(() => false);
-  }
-  if (!delivered && webhookUrl) {
-    try {
-      const response = await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...basePayload, username: "Mazora Store" }),
-        cache: "no-store",
-        signal: AbortSignal.timeout(10_000),
-      });
-      delivered = response.ok;
-      if (!response.ok) throw new Error(`Discord returned ${response.status}`);
-    } catch (error) {
-      console.error("Failed to send store request to Discord", error);
-    }
-  }
+  const delivery = await deliverOrderMessage({
+    bot: botConfig ? () => sendBotChannelMessage(botConfig, { ...basePayload, components }, reference) : undefined,
+    webhook: webhookUrl
+      ? async () => {
+          const response = await fetch(webhookUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...basePayload, username: "Mazora Store" }),
+            cache: "no-store",
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (response.ok) return { state: "delivered" };
+          console.error("Failed to send store request to Discord", response.status);
+          return { state: response.status >= 500 ? "uncertain" : "rejected" };
+        }
+      : undefined,
+  });
+  await recordOrderDelivery(db, orderId, delivery);
 
-  if (!delivered) {
+  if (delivery.state === "rejected") {
     return { ok: false, message: "Discord could not receive your request. Nothing was charged; please try again shortly." };
   }
 
-  // Recorded only after Discord accepted it, so the buyer never sees an order
-  // in their history that staff were never told about. The write is best-effort
-  // on purpose: the request HAS reached staff at this point, and failing the
-  // whole submission over a database hiccup would send the buyer back to
-  // re-order something that is already in the staff channel.
-  await persistOrder({
-    reference,
-    total,
-    subtotal,
-    discount,
-    creatorCodeId,
-    creatorCode: creatorCodeLabel,
-    minecraftUsername: contact.data.minecraftUsername,
-    notes: contact.data.notes,
-    discordId: discord.id,
-    discordUsername: discord.username,
-    items: orderItems,
-  });
-
-  return {
-    ok: true,
-    reference,
-    message: "Your request is with the Mazora team. A staff member will contact you using your preferred method.",
-  };
-}
-
-interface PersistOrderInput {
-  reference: string;
-  /** What staff actually collect, after any creator-code discount. */
-  total: number;
-  /** Pre-discount total, kept so a past order stays auditable. */
-  subtotal: number;
-  discount: number;
-  creatorCodeId: string | null;
-  /** Text snapshot: survives the code being renamed or deleted later. */
-  creatorCode: string | null;
-  minecraftUsername: string;
-  notes?: string;
-  discordId: string;
-  discordUsername: string;
-  items: { productId?: string; name: string; quantity: number; price: number }[];
-}
-
-async function persistOrder(input: PersistOrderInput): Promise<void> {
-  try {
-    const db = getDb();
-    const userId = await getSessionUserId();
-    if (!db || !userId) return;
-
-    await db.transaction(async (tx) => {
-      const [order] = await tx
-        .insert(schema.orders)
-        .values({
-          userId,
-          reference: input.reference,
-          totalAmount: input.total.toFixed(2),
-          subtotalAmount: input.subtotal.toFixed(2),
-          discountAmount: input.discount.toFixed(2),
-          creatorCodeId: input.creatorCodeId,
-          creatorCode: input.creatorCode,
-          status: "pending",
-          minecraftUsername: input.minecraftUsername,
-          discordId: input.discordId,
-          discordUsername: input.discordUsername,
-          notes: input.notes || null,
-        })
-        .returning({ id: schema.orders.id });
-
-      if (!order) throw new Error("Order insert returned no row.");
-
-      await tx.insert(schema.orderItems).values(
-        input.items.map((item) => ({
-          orderId: order.id,
-          // A product deleted later nulls this column but keeps the line item,
-          // so the name snapshot is what history actually renders.
-          productId: item.productId ?? null,
-          productName: item.name,
-          quantity: item.quantity,
-          price: item.price.toFixed(2),
-        })),
-      );
-    });
-  } catch (error) {
-    /*
-      Persistence is best-effort on purpose (the order already reached staff in
-      Discord), but silence was the wrong failure mode: the order would be
-      actionable in Discord and absent from /admin/orders, and markOrderDecision
-      would then update zero rows without anyone noticing. A log line dies with
-      the request, so the gap is recorded where staff actually look.
-    */
-    console.error("Failed to record store order", error);
-    try {
-      const db = getDb();
-      if (db) {
-        await db.insert(schema.auditLogs).values({
-          action: "store.order.persist_failed",
-          targetType: "order",
-          targetId: input.reference,
-          metadata: { reference: input.reference, reason: error instanceof Error ? error.message : "unknown" },
-        });
-      }
-    } catch (auditError) {
-      console.error("Could not record the order persistence failure", auditError);
-    }
-  }
+  // "uncertain" is a success for the buyer: the order is saved and staff see it
+  // on the Orders page, marked as maybe missing from Discord. Asking for a
+  // second submit is what used to produce duplicates.
+  return { ok: true, reference, message: ORDER_RECEIVED };
 }

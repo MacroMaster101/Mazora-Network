@@ -10,6 +10,7 @@ import { canAssignRoles } from "@/lib/auth/permissions";
 import { isPendingInvite } from "@/lib/auth/pending-invite";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { getDb, schema } from "@/lib/db/client";
+import { applyRoleChange, openRoleChange, reportUnsettledRole, type RoleAuthStore } from "@/lib/auth/role-change";
 
 // "guest" is a system state, not an assignable rank — never a valid target here.
 // Stored roles pass through normalizeRoleKey (legacy "it" → "web_dev") until
@@ -19,6 +20,8 @@ function safeRole(value: unknown): Role | null {
   return isRoleKey(role) && role !== "guest" ? role : null;
 }
 
+const ROLE_BUSY = "This account's role is being changed right now. Try again in a couple of minutes.";
+
 /**
  * Change a user's role. Needs the Assign roles permission (canAssignRoles —
  * Owner and Web Dev always, plus any role granted it on the Permissions page),
@@ -27,7 +30,9 @@ function safeRole(value: unknown): Role | null {
  *  - actor cannot modify a user at or above their own rank (canManageRank)
  *  - the top rank (Web Dev) is exempt from both, so it can act on its peers
  *  - actor cannot change their own role
- * Writes app_metadata.role, mirrors profiles.role, and audit-logs the change.
+ * Writes app_metadata.role and profiles.role and audit-logs the change, through
+ * applyRoleChange, which only reports success once both have been read back.
+ * Setting the role again is also how an unsettled change is reconciled.
  */
 export async function changeUserRole(input: {
   userId: string;
@@ -65,17 +70,27 @@ export async function changeUserRole(input: {
     .where(eq(schema.profiles.userId, input.userId))
     .limit(1);
   const profileRole = safeRole(profile?.role);
-  if (!profileRole || profileRole !== currentRole) {
+  let unsettled;
+  try {
+    unsettled = await openRoleChange(db, input.userId);
+  } catch (error) {
+    console.error("Unsettled role changes could not be read", error);
+    return { ok: false, message: "The role database could not be read. No changes were made." };
+  }
+  if (unsettled?.running) return { ok: false, message: ROLE_BUSY };
+  // A mismatch is only workable when a change that broke off explains it; then
+  // setting the role again settles it, under the rank limits for BOTH roles.
+  if (!profileRole || (profileRole !== currentRole && !unsettled)) {
     return {
       ok: false,
-      message: "This account's role records are out of sync. Reconcile them before changing the role.",
+      message: "This account's role records are out of sync. A Web Dev needs to set the role with npm run role:set first.",
     };
   }
 
   // Rank rules live in canManageRank/canGrantRank so the Users board, the Staff
   // board and the invite flow cannot drift apart. The top rank may act on its
   // peers; everyone else is limited to ranks strictly below their own.
-  if (!canManageRank(session.role, currentRole)) {
+  if (!canManageRank(session.role, currentRole) || !canManageRank(session.role, profileRole)) {
     return { ok: false, message: "You cannot change a user at or above your rank." };
   }
   if (!canGrantRank(session.role, newRole)) {
@@ -99,22 +114,25 @@ export async function changeUserRole(input: {
   const newShowsOnTeam = roleDef(newRole)?.showOnTeam ?? false;
   const wasPublicStaff = wasStaff && (roleDef(currentRole)?.showOnTeam ?? false);
   const becomesPublicStaff = becomesStaff && newShowsOnTeam;
-  const authUpdate = {
-    // Only the keys being changed: the auth server merges top-level keys, and a
-    // copy read earlier could write back an old value set since (another change).
-    app_metadata: {
-      role: newRole,
-      // A first promotion onto the staff ladder automatically publishes the
-      // member. Later staff-to-staff rank changes preserve their chosen state.
-      ...(becomesStaff && !newShowsOnTeam
-        ? { staff_public: false }
-        : becomesPublicStaff && !wasPublicStaff
-          ? { staff_public: true }
-          : {}),
-    },
+  // Only the keys being changed: the auth server merges top-level keys, and a
+  // copy read earlier could write back an old value set since (another change).
+  const appMetadata: Record<string, unknown> = {
+    role: newRole,
+    // A first promotion onto the staff ladder automatically publishes the
+    // member. Later staff-to-staff rank changes preserve their chosen state.
+    ...(becomesStaff && !newShowsOnTeam
+      ? { staff_public: false }
+      : becomesPublicStaff && !wasPublicStaff
+        ? { staff_public: true }
+        : {}),
   };
+  // Null removes a key, so one that was never set goes back to not being set.
+  const previousAppMetadata = Object.fromEntries(
+    Object.keys(appMetadata).map((key) => [key, target.user.app_metadata?.[key] ?? null]),
+  );
 
-  const auditValues = {
+  const audit = {
+    actorId,
     action: "roles.assign",
     targetType: "user",
     targetId: input.userId,
@@ -124,36 +142,57 @@ export async function changeUserRole(input: {
       from: currentRole,
       to: newRole,
       by: session.username,
+      ...(unsettled ? { reconciled: true } : {}),
+    },
+  };
+
+  const authStore: RoleAuthStore = {
+    async read(userId) {
+      const { data, error } = await admin.auth.admin.getUserById(userId);
+      if (error || !data?.user) throw error ?? new Error("The account could not be read.");
+      const role = data.user.app_metadata?.role;
+      return typeof role === "string" ? role : null;
+    },
+    async write(userId, changes) {
+      const { error } = await admin.auth.admin.updateUserById(userId, { app_metadata: changes });
+      if (error) console.error("Auth refused a role update", error.message);
+      return !error;
     },
   };
 
   const ladder = roleKeys();
-  const isDemotion = ladder.indexOf(newRole) < ladder.indexOf(currentRole);
-  if (isDemotion) {
-    // Revoke database/RLS privileges first. If Auth then fails, restore the DB
-    // record so the two stores never silently report a successful divergence.
-    await db.update(schema.profiles).set({ role: newRole }).where(eq(schema.profiles.userId, input.userId));
-    const { error: authError } = await admin.auth.admin.updateUserById(input.userId, authUpdate);
-    if (authError) {
-      await db.update(schema.profiles).set({ role: currentRole }).where(eq(schema.profiles.userId, input.userId));
-      return { ok: false, message: "Failed to update role. No changes were kept." };
-    }
-  } else {
-    // Update Auth first for promotions, then grant matching RLS privileges. A
-    // DB failure rolls Auth back to the original role.
-    const { error: authError } = await admin.auth.admin.updateUserById(input.userId, authUpdate);
-    if (authError) return { ok: false, message: "Failed to update role." };
-    try {
-      await db.update(schema.profiles).set({ role: newRole }).where(eq(schema.profiles.userId, input.userId));
-    } catch {
-      await admin.auth.admin.updateUserById(input.userId, {
-        app_metadata: { role: currentRole },
-      });
-      return { ok: false, message: "Failed to update role. No changes were kept." };
-    }
-  }
+  const storedAuthRole = target.user.app_metadata?.role;
+  const change = {
+    userId: input.userId,
+    actorId,
+    seen: { auth: typeof storedAuthRole === "string" ? storedAuthRole : null, profile: profile?.role ?? null },
+    to: newRole,
+    demotion: ladder.indexOf(newRole) < ladder.indexOf(currentRole),
+    appMetadata,
+    previousAppMetadata,
+    audit,
+  };
 
-  await db.insert(schema.auditLogs).values(auditValues);
+  let outcome;
+  try {
+    outcome = await applyRoleChange(db, authStore, change);
+  } catch (error) {
+    // Only opening the change can throw, and nothing is written before that.
+    console.error("The role change could not be started", error);
+    return { ok: false, message: "The role change could not be started. No changes were made." };
+  }
+  if (outcome === "busy") return { ok: false, message: ROLE_BUSY };
+  if (outcome === "stale") return { ok: false, message: "This account's role just changed. Refresh and try again." };
+  if (outcome === "reverted") return { ok: false, message: "Failed to update role. No changes were kept." };
+  if (outcome === "uncertain") {
+    await reportUnsettledRole(db, change);
+    revalidatePath("/admin/users");
+    revalidatePath("/admin/staff");
+    return {
+      ok: false,
+      message: "The role change could not be confirmed. The account has the lower role until you set its role again.",
+    };
+  }
 
   revalidatePath("/admin/users");
   revalidatePath("/admin/staff");

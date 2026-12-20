@@ -9,7 +9,8 @@ import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getSession, getSessionUserId } from "@/lib/auth";
 import { canManageNews } from "@/lib/auth/permissions";
-import { publicRole, roleLabel } from "@/lib/auth/roles";
+import { bylineRole } from "@/lib/data/content";
+import { hiddenStaffIds } from "@/lib/data/staff-visibility";
 import { getDb, schema } from "@/lib/db/client";
 import { isUuid } from "@/lib/validation/id";
 import { fetchChannelMessage, getAnnouncementsChannelId, getDiscordBotToken } from "@/lib/discord";
@@ -146,7 +147,8 @@ async function publisherPatch(formData: FormData, fallbackName: string): Promise
   }
 
   // Public staff identities are trusted session data, never editable form text.
-  const session = await getSession();
+  const [session, userId] = await Promise.all([getSession(), getSessionUserId()]);
+  const staffHidden = userId ? (await hiddenStaffIds([userId])).has(userId) : true;
   /*
     authorId is the whole point of this branch. The three fields below it are a
     snapshot taken at the moment the publisher was set, and a snapshot of a
@@ -163,10 +165,10 @@ async function publisherPatch(formData: FormData, fallbackName: string): Promise
   */
   return {
     publisherMode: "author",
-    authorId: (await getSessionUserId()) ?? undefined,
+    authorId: userId ?? undefined,
     authorName: session?.displayName || session?.username || fallbackName,
-    // The byline is public: the internal Web Dev rank publishes as "News Publisher".
-    authorRole: session && publicRole(session.role) === session.role ? roleLabel(session.role) : "News Publisher",
+    // The byline is public, so a rank kept off public pages publishes as "News Publisher".
+    authorRole: session ? bylineRole(session.role, staffHidden) : "News Publisher",
     authorAvatarUrl: session?.avatarUrl ?? null,
     ...teamAvatarPatch,
   };

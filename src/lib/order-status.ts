@@ -13,6 +13,16 @@ export type OrderStatus =
   /** Ticket closed by staff: the order was delivered, not merely accepted. */
   | "completed";
 
+/**
+ * Whether the staff message reached Discord. 'uncertain' is no clear answer;
+ * 'pending' that stays so means the site could not record the answer.
+ */
+export type DeliveryState = "pending" | "delivered" | "failed" | "uncertain";
+
+export function toDeliveryState(value: string): DeliveryState {
+  return value === "pending" || value === "failed" || value === "uncertain" ? value : "delivered";
+}
+
 export interface OrderLine {
   name: string;
   quantity: number;
@@ -37,6 +47,7 @@ export interface StoreOrder {
   handledBy: string | null;
   handledAt: string | null;
   ticketChannelId: string | null;
+  deliveryState: DeliveryState;
   createdAt: string;
   items: OrderLine[];
 }
@@ -47,7 +58,7 @@ export interface StoreOrder {
  * server-side: the member has no use for them, and migration 076 already hides
  * the first two from owners at the REST layer.
  */
-export type MemberOrder = Omit<StoreOrder, "handledBy" | "ticketChannelId" | "discordId"> & {
+export type MemberOrder = Omit<StoreOrder, "handledBy" | "ticketChannelId" | "discordId" | "deliveryState"> & {
   handledBy?: null;
 };
 

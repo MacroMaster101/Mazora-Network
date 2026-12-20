@@ -126,9 +126,7 @@ async function linkVerifiedRegistration(user: User | null, linkIgn: boolean): Pr
   const availability = await ignAvailability(admin, username, user.id);
   if (!availability.available) return;
 
-  await linkMinecraftIgn(admin, user.id, username).catch((error) => {
-    console.error("Verified registration IGN link failed:", error);
-  });
+  await linkMinecraftIgn(user.id, username);
 }
 
 /**

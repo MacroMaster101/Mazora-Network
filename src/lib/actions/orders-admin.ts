@@ -50,6 +50,8 @@ export async function updateOrderDecisionAction(
           status: decision,
           handledBy: session.username,
           handledAt: new Date(),
+          // Staff have seen it, whatever became of the Discord message.
+          deliveryState: "delivered",
         })
         .where(and(eq(schema.orders.id, parsedId.data), inArray(schema.orders.status, allowedFrom)))
         .returning({ id: schema.orders.id, reference: schema.orders.reference });

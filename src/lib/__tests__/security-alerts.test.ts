@@ -91,10 +91,12 @@ test("the queue is closed to the Data API", () => {
 
 /* --------------------------------------------------------------- delivery */
 
-test("each alert is claimed before it is sent, so two senders cannot both send it", () => {
-  assert.match(delivery, /set sent_at = now\(\)/);
+// How the lease, the retries and the two halves behave is run against a real
+// database in scripts/db-test/flows.test.ts.
+test("an alert is leased before it is sent, and marked sent only afterwards", () => {
   assert.match(delivery, /for update skip locked/);
-  assert.ok(delivery.indexOf("set sent_at = now()") < delivery.indexOf("await notifyOwner("));
+  assert.ok(delivery.indexOf("set claim_token =") < delivery.indexOf("await notifyOwner("));
+  assert.ok(delivery.indexOf("await notifyOwner(") < delivery.indexOf("sent_at = now()"));
 });
 
 test("alerts are sent after adding a passkey or app on the site, on sign-in, and daily", () => {
