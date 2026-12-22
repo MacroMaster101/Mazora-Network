@@ -350,16 +350,9 @@
 :root[data-theme="light"] body .account-area .site-footer :is(h3, button) { color: rgb(var(--ink)); }
 :root[data-theme="light"] body .account-area .site-footer .text-muted { color: rgb(var(--muted)); }
 :root[data-theme="light"] body .account-area .site-footer a:hover { color: rgb(var(--accent-bright)); }
-:root[data-theme="light"] body :is(.initial-loader, .state-error) { color: rgb(var(--ink)); background-color: rgb(var(--base)); }
-:root[data-theme="light"] body .initial-loader-backdrop { opacity: 1; filter: none; }
+:root[data-theme="light"] body .state-error { color: rgb(var(--ink)); background-color: rgb(var(--base)); }
 /* Centred transient screens: a soft scrim behind the copy only, so the art
    around it stays at the shared wash. */
-:root[data-theme="light"] body .initial-loader-shade {
-  background:
-    radial-gradient(ellipse 36rem 24rem at 50% 50%, rgb(var(--world-shade) / 0.72), rgb(var(--world-shade) / 0) 70%),
-    rgb(var(--world-shade) / var(--world-wash));
-}
-:root[data-theme="light"] body .initial-loader-overlay { background: rgb(var(--base)); }
 :root[data-theme="light"] body .state-error-atmosphere {
   background:
     radial-gradient(ellipse 40rem 26rem at 50% 55%, rgb(var(--world-shade) / 0.72), rgb(var(--world-shade) / 0) 70%),
@@ -379,23 +372,14 @@
     linear-gradient(rgb(var(--world-shade) / var(--world-wash)), rgb(var(--world-shade) / var(--world-wash))),
     var(--world-valley) center / cover;
 }
-:root[data-theme="light"] body :is(.route-loading-title, .initial-loader-title) {
+:root[data-theme="light"] body .route-loading-title {
   color: rgb(var(--ink));
   text-shadow: none;
 }
-:root[data-theme="light"] body :is(.route-loading-copy, .initial-loader-copy, .initial-loader-topline, .initial-loader-progress-meta, .initial-loader-footer) {
+:root[data-theme="light"] body .route-loading-copy {
   color: rgb(var(--muted));
   text-shadow: none;
 }
-:root[data-theme="light"] body .initial-loader-eyebrow { color: rgb(var(--accent-bright)); }
-:root[data-theme="light"] body .initial-loader-logo { filter: drop-shadow(0 8px 16px rgb(101 32 205 / 0.16)); }
-:root[data-theme="light"] body .initial-loader-orbit { border-color: rgb(var(--accent) / 0.3); }
-:root[data-theme="light"] body .initial-loader-orbit::before,
-:root[data-theme="light"] body .initial-loader-orbit::after { background: rgb(var(--accent)); box-shadow: none; }
-:root[data-theme="light"] body :is(.initial-loader-progress-line, .initial-loader-footer-rule) { background: rgb(var(--accent) / 0.22); }
-:root[data-theme="light"] body .initial-loader-progress-line i { background: linear-gradient(90deg, transparent, rgb(var(--accent)), rgb(var(--accent-bright))); box-shadow: none; }
-:root[data-theme="light"] body .initial-loader-progress-pulse i { background: rgb(var(--accent-bright)); }
-:root[data-theme="light"] body .initial-loader-online i { background: #15803d; box-shadow: none; }
 :root[data-theme="light"] body :is(.auth-modal-world, .auth-world) {
   background-image: linear-gradient(rgb(var(--world-shade) / var(--world-wash)), rgb(var(--world-shade) / var(--world-wash))), var(--world-home-hero);
   color: rgb(var(--ink));
