@@ -6,6 +6,7 @@ import { ConsentedAnalytics } from "@/components/shared/consented-analytics";
 import { site } from "@/lib/site";
 import { Providers } from "./providers";
 import { themeNoFlashScript } from "@/components/theme/theme-provider";
+import { openingScript } from "@/lib/opening-screen";
 import { CookieConsent } from "@/components/shared/cookie-consent";
 import { ScrollResetOnReload } from "@/components/shared/scroll-reset-on-reload";
 import { pingDiscordPresence } from "@/lib/data/discord-presence-health";
@@ -18,6 +19,7 @@ import "@/styles/fonts.css";
 import "@/styles/globals.css";
 import "@/styles/world-themes.css";
 import "@/styles/light-theme.css";
+import "@/styles/loading.css";
 
 /*
   The brand faces. These set the --font-* custom properties that globals.css
@@ -167,6 +169,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           nonce={nonce}
           suppressHydrationWarning
           dangerouslySetInnerHTML={{ __html: themeNoFlashScript }}
+        />
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: openingScript }}
         />
         <a
           href="#main"

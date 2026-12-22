@@ -3,6 +3,7 @@
 import { useActionState, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import Link from "@/components/ui/app-link";
+import { SupportEmailLine } from "@/components/shared/support-email-line";
 import type { ZodTypeAny } from "zod";
 import {
   ArrowRight,
@@ -1019,6 +1020,7 @@ export function ForgotPasswordFlow() {
     return (
       <AuthCard kicker="Account recovery" title="Check your inbox." subtitle="Enter the one-time code to prove this account belongs to you.">
         <VerifyResetCodeForm email={email} onVerified={() => setStep("password")} />
+        <SupportEmailLine lead="Can't get into your inbox?" className="mt-5" />
       </AuthCard>
     );
   }
@@ -1054,6 +1056,7 @@ export function ForgotPasswordFlow() {
           setStep("code");
         }}
       />
+      <SupportEmailLine lead="Can't get into your inbox?" className="mt-5" />
     </AuthCard>
   );
 }

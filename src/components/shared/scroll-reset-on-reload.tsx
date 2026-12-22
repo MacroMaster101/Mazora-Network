@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { HOME_SCROLL_KEY, OPENING_ATTRIBUTE } from "@/lib/opening-screen";
 import { STORE_RETURN_PENDING_KEY } from "@/lib/store-navigation";
 
 /**
@@ -20,6 +21,20 @@ import { STORE_RETURN_PENDING_KEY } from "@/lib/store-navigation";
  * history travel, so only the reload case is overridden.
  */
 export function ScrollResetOnReload() {
+  // Remembered as the page goes, so the next load of home knows where the reader was.
+  useEffect(() => {
+    const remember = () => {
+      if (window.location.pathname !== "/") return;
+      try {
+        window.sessionStorage.setItem(HOME_SCROLL_KEY, String(Math.round(window.scrollY)));
+      } catch {
+        // Storage is off: home then opens as it does on a first visit.
+      }
+    };
+    window.addEventListener("pagehide", remember);
+    return () => window.removeEventListener("pagehide", remember);
+  }, []);
+
   useEffect(() => {
     const entry = performance.getEntriesByType("navigation")[0] as
       | PerformanceNavigationTiming
@@ -28,6 +43,9 @@ export function ScrollResetOnReload() {
 
     // A refresh on /page#section is a request for that section, not the top.
     if (window.location.hash) return;
+
+    // Home refreshed below its header is an ordinary refresh: stay where the reader was.
+    if (window.location.pathname === "/" && !document.documentElement.hasAttribute(OPENING_ATTRIBUTE)) return;
 
     /*
       The store keeps its own scroll offset in sessionStorage so returning from

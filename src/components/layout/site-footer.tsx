@@ -6,6 +6,8 @@ import { Icon } from "@/components/shared/icon";
 import { CopyIpButton } from "@/components/shared/copy-ip-button";
 import { getServerAddresses } from "@/lib/data/site-settings";
 import { CookieSettingsLink } from "@/components/shared/cookie-settings-link";
+import { SupportEmailLink } from "@/components/shared/support-email-line";
+import { supportEmail } from "@/lib/support-contact";
 import { SiteGuide } from "@/components/shared/site-guide";
 import { getSiteGuideSeen } from "@/lib/data/site-guide";
 
@@ -34,6 +36,12 @@ export async function SiteFooter() {
             <p className="text-xs uppercase tracking-widest text-muted">Java IP</p>
             <CopyIpButton ip={addresses.javaIp} variant="inline" className="footer-ip-chip" />
           </div>
+          {supportEmail && (
+            <div className="mt-5 space-y-2">
+              <p className="text-xs uppercase tracking-widest text-muted">Support email</p>
+              <p className="text-sm"><SupportEmailLink /></p>
+            </div>
+          )}
           <div className="mt-5 flex justify-center gap-2 lg:justify-start">
             {site.socials.map((s) => (
               <a

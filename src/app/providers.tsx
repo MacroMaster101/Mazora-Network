@@ -34,7 +34,7 @@ export function Providers({
       <InitialSiteLoader />
       {/*
         The first-load splash. Dropped from this tree by the CSS-split commit
-        (d1fc77f) while the component and its .initial-loader-overlay rules
+        (d1fc77f) while the component and its .splash rules
         both survived, so it stopped rendering without anything failing.
       */}
       <Suspense fallback={null}>

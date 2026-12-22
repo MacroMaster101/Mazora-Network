@@ -1,74 +1,65 @@
+import { site } from "@/lib/site";
+
+function Crystal({ className }: { className: string }) {
+  return (
+    <svg viewBox="0 0 30 60" className={`splash-crystal ${className}`}>
+      <path d="M15 0 27 16 15 60Z" className="splash-face-right" />
+      <path d="M15 0 3 16 15 60Z" className="splash-face-left" />
+      <path d="M15 0 27 16 15 23 3 16Z" className="splash-face-top" />
+    </svg>
+  );
+}
+
+/**
+ * The opening screen's artwork and words. All of it is timed in CSS (loading.css),
+ * so it clears itself even if the page's JavaScript never arrives.
+ *
+ * The overlay is aria-hidden and its title is deliberately not a heading, so
+ * neither a screen reader nor a crawler meets it before the page.
+ */
 export function LoadingScreen() {
   return (
-    <section className="initial-loader" role="status" aria-live="polite" aria-label="Preparing Mazora Network">
-      {/*
-        The backdrop is a CSS background, not an <Image>, and that is a load-order
-        decision rather than a styling one. As a `priority` <Image> it emitted a
-        `<link rel=preload as=image imageSizes=100vw>` into <head> — and because
-        this splash renders before the page content, that preload sat *ahead* of
-        the hero image that actually sets LCP. On a throttled mobile connection
-        the two competed for the same bandwidth and the splash won, which is what
-        Lighthouse reported as "LCP request discovery".
+    <>
+      {/* A CSS background, not an <Image>: a preload here would compete with the hero's. */}
+      <div className="splash-art" />
+      <div className="splash-grid" />
+      <div className="splash-glow" />
+      <Crystal className="splash-crystal-a" />
+      <Crystal className="splash-crystal-b" />
+      <Crystal className="splash-crystal-c" />
+      <Crystal className="splash-crystal-d" />
 
-        As a background it is discovered during CSS parse instead, at normal
-        priority, and it resolves to the very same file .site-world-frame::before
-        already paints on every route — so the whole page downloads this artwork
-        once rather than twice.
-      */}
-      <div className="initial-loader-backdrop" aria-hidden="true" />
-      <div className="initial-loader-shade" aria-hidden="true" />
-      <div className="initial-loader-grid" aria-hidden="true" />
-      <div className="initial-loader-glow" aria-hidden="true" />
-      <div className="initial-loader-topline" aria-hidden="true">
-        <span>MAZORA / GATEWAY</span>
-        <span className="initial-loader-online"><i /> NETWORK ONLINE</span>
+      <div className="splash-topline">
+        <span>Mazora / Gateway</span>
+        <span className="splash-status"><i /> Connecting</span>
       </div>
-      <div className="initial-loader-content">
-        <div className="initial-loader-mark" aria-hidden="true">
-          <i className="initial-loader-orbit initial-loader-orbit-outer" />
-          <i className="initial-loader-orbit initial-loader-orbit-inner" />
-          <div className="initial-loader-logo-wrap">
-            {/* Keep this temporary splash asset low priority and small so it
-                cannot compete with the page hero for LCP bandwidth. */}
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/images/mazora-logo-640.webp"
-              alt="Mazora Network"
-              width={270}
-              height={180}
-              loading="eager"
-              fetchPriority="low"
-              className="initial-loader-logo"
-            />
-          </div>
-        </div>
-        <p className="initial-loader-eyebrow"><span /> Enter the network <span /></p>
-        {/*
-          Deliberately not an <h1>. Transient loading text is not a page
-          heading: an <h1> here would sit ahead of the real one in the initial
-          markup and become the primary heading crawlers and screen readers saw.
-          The wrapper is already role="status" with an aria-label, which is the
-          correct semantic for this.
 
-          This splash used to appear twice in the initial HTML — once here via
-          InitialSiteLoader's overlay and once as the root loading.tsx fallback.
-          The root loading.tsx has been removed, so this is now the only copy.
-        */}
-        <p className="initial-loader-title">Preparing your adventure</p>
-        <p className="initial-loader-copy">Syncing worlds, players, and the latest from Mazora.</p>
-        <div className="initial-loader-progress" aria-hidden="true">
-          <div className="initial-loader-progress-line"><i /></div>
-          <div className="initial-loader-progress-meta">
-            <span>LOADING WORLD</span>
-            <span className="initial-loader-progress-pulse"><i /><i /><i /></span>
+      <div className="splash-content">
+        <div className="splash-mark">
+          <i className="splash-orbit splash-orbit-outer" />
+          <i className="splash-orbit splash-orbit-inner" />
+          {/* Lazy, so it is only fetched when the screen shows; low priority, so it
+              does not compete with the hero. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/images/mazora-logo-640.webp" alt="" width={640} height={427} loading="lazy" fetchPriority="low" />
+        </div>
+        <p className="splash-eyebrow"><i /> Enter the network <i /></p>
+        <p className="splash-title">Preparing your adventure</p>
+        <p className="splash-copy">Syncing worlds, players, and the latest from Mazora.</p>
+        <div className="splash-progress">
+          <div className="splash-line"><i /></div>
+          <div className="splash-meta">
+            <span>Loading world</span>
+            <span className="splash-dots"><i /><i /><i /></span>
           </div>
         </div>
       </div>
-      <div className="initial-loader-footer" aria-hidden="true">
-        <span>JAVA + BEDROCK</span>
-        <span className="initial-loader-footer-rule" />
-        <span>MC.MAZORA.US</span>
+
+      <div className="splash-foot">
+        <span>Java + Bedrock</span>
+        <i />
+        <span>{site.javaIp}</span>
       </div>
-    </section>
+    </>
   );
 }

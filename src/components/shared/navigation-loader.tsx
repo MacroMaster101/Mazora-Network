@@ -2,40 +2,22 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
+import { hasOwnLoader, loadingLayoutFor } from "@/lib/loading-layout";
+import { PageSkeleton } from "./page-skeleton";
 import { RouteLoading } from "./route-loading";
 
 /** These open as dialogs rather than navigating, so they never start a transition. */
 const authPopupPaths = new Set(["/login", "/register", "/forgot-password"]);
 
-/**
- * Segments that ship their own loading.tsx. Next renders that fallback itself,
- * so mounting the overlay for these destinations would stack two identical
- * loading screens.
- */
-const ownLoaderPaths = new Set(["/reset-password", "/verify-email", "/confirm-email"]);
-
-function hasOwnRouteLoader(pathname: string): boolean {
-  return (
-    pathname.startsWith("/admin") ||
-    pathname.startsWith("/dashboard") ||
-    ownLoaderPaths.has(pathname)
-  );
-}
-
 /*
-  How long a public navigation may run before the progress bar is escalated to
-  the full-screen loading screen.
+  How long a navigation may run before the progress bar is joined by a skeleton of
+  the page being opened. Most navigations land inside this window and only ever
+  show the bar; past it, the old page looks like a link that did nothing.
 
-  The App Router keeps the current page interactive while the next one resolves,
-  so covering it is a real cost — a blackout on every click would trade working
-  content for a spinner. Most client navigations land well inside this window
-  and only ever show the bar. Past it the wait stops reading as responsiveness
-  and starts reading as a broken link, which is the point the takeover helps.
-
-  Public routes only: /admin, /dashboard and the remaining auth pages have their
-  own loading.tsx and are handled by Next directly.
+  The skeleton sits under the site header, so the menu stays usable. Pages without
+  a header get the round logo loader instead.
 */
-const OVERLAY_AFTER_MS = 500;
+const PLACEHOLDER_AFTER_MS = 400;
 
 export function NavigationLoader() {
   const pathname = usePathname();
@@ -50,7 +32,7 @@ export function NavigationLoader() {
 
   const startTransition = useCallback((destinationPath: string) => {
     setIsTransitioning(true);
-    setPendingPath(hasOwnRouteLoader(destinationPath) ? null : destinationPath);
+    setPendingPath(hasOwnLoader(window.location.pathname, destinationPath) ? null : destinationPath);
   }, []);
 
   useEffect(() => {
@@ -104,14 +86,14 @@ export function NavigationLoader() {
     };
   }, [isTransitioning]);
 
-  // Escalate to the full-screen loading screen once the wait is long enough.
+  // Add the page placeholder once the wait is long enough.
   useEffect(() => {
     if (!isTransitioning || !pendingPath) {
       setShowOverlay(false);
       return;
     }
 
-    const timer = setTimeout(() => setShowOverlay(true), OVERLAY_AFTER_MS);
+    const timer = setTimeout(() => setShowOverlay(true), PLACEHOLDER_AFTER_MS);
     return () => clearTimeout(timer);
   }, [isTransitioning, pendingPath]);
 
@@ -120,8 +102,8 @@ export function NavigationLoader() {
     if (isTransitioning) {
       /*
         The overlay is torn down here rather than on the bar's 250ms fade-out:
-        it is opaque and full-screen, so leaving it up for that extra beat would
-        hide the page that has already rendered underneath it.
+        it is opaque, so leaving it up for that extra beat would hide the page
+        that has already rendered underneath it.
       */
       setPendingPath(null);
       setShowOverlay(false);
@@ -138,20 +120,22 @@ export function NavigationLoader() {
 
   if (!isTransitioning) return null;
 
-  // The overlay is opaque, so the bar underneath it would only be an unseen
-  // infinite sweep animation holding the compositor awake.
-  if (showOverlay && pendingPath) {
+  // The round loader is opaque and covers the bar, so the bar is dropped for it.
+  if (showOverlay && pendingPath && loadingLayoutFor(pendingPath) === "ring") {
     return <RouteLoading forPath={pendingPath} instant />;
   }
 
   return (
-    <div
-      className="page-transition-loader"
-      data-complete={progress === 100}
-      style={{ opacity: progress === 100 ? 0 : 1 }}
-      aria-hidden="true"
-    >
-      <div className="page-transition-progress-bar" style={{ width: `${progress}%` }} />
-    </div>
+    <>
+      {showOverlay && pendingPath && <PageSkeleton path={pendingPath} />}
+      <div
+        className="page-transition-loader"
+        data-complete={progress === 100}
+        style={{ opacity: progress === 100 ? 0 : 1 }}
+        aria-hidden="true"
+      >
+        <div className="page-transition-progress-bar" style={{ width: `${progress}%` }} />
+      </div>
+    </>
   );
 }

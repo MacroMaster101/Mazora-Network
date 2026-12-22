@@ -11,6 +11,6 @@ export const metadata = publicPageMetadata({
 export default async function StoreHelpPage() {
   const page = (await getSupportCard("payment")).page!;
   return (
-    <DiscordTicketGuide {...page} />
+    <DiscordTicketGuide {...page} showEmail />
   );
 }

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { ArrowLeft, Ban, Gavel, LogIn, MessageCircle } from "lucide-react";
 import Link from "@/components/ui/app-link";
+import { SupportEmailLink } from "@/components/shared/support-email-line";
 import { Logo } from "@/components/layout/logo";
 import { getFormsConfig } from "@/lib/data/forms-config";
 import { getSiteGeneralSettings } from "@/lib/data/site-settings";
@@ -87,7 +88,7 @@ export default async function AccountSuspendedPage() {
             <div className="mt-8 w-full border-t border-line-strong pt-6 [@media(max-height:820px)]:mt-5 [@media(max-height:820px)]:pt-4">
               <p className="text-xs leading-relaxed text-ink/70">
                 This is a website suspension; it is separate from the Minecraft server. When staff lift it, you can sign
-                in again straight away.
+                in again straight away.<SupportEmailLink before=" Can't use Discord? Email " after="." />
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2 [@media(max-height:820px)]:mt-3">
                 <Link href="/" className="btn btn-ghost btn-sm">
