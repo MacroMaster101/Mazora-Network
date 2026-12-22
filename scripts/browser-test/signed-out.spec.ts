@@ -88,6 +88,49 @@ test("the cart takes keyboard focus, keeps it, and gives it back", async ({ page
   await expect(opener).toBeFocused();
 });
 
+test("the opening screen shows at the home header only, and a refresh further down stays put", async ({ page }) => {
+  // Whether the screen was up as the page became readable, before it could clear.
+  await page.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const screen = document.querySelector(".splash");
+      Object.assign(window, { opened: Boolean(screen && getComputedStyle(screen).display !== "none") });
+    });
+  });
+  const opened = () => page.evaluate(() => (window as unknown as { opened: boolean }).opened);
+
+  await page.goto("/");
+  expect(await opened()).toBe(true);
+  await expect(page.locator(".splash")).toHaveCount(0);
+  await page.reload();
+  expect(await opened()).toBe(true);
+  await expect(page.locator(".splash")).toHaveCount(0);
+
+  await page.evaluate(() => window.scrollTo({ top: 900, behavior: "instant" }));
+  await page.reload();
+  expect(await opened()).toBe(false);
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(700);
+
+  await page.goto("/rules");
+  expect(await opened()).toBe(false);
+});
+
+test("the opening screen clears itself, and a slow page change shows a skeleton under the header", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".splash")).toHaveCount(0);
+  await page.route("**/*", async (route) => {
+    if (route.request().headers().rsc) await new Promise((resolve) => setTimeout(resolve, 2500));
+    await route.continue().catch(() => undefined);
+  });
+  await page.locator('footer a[href="/players"]').click();
+  await expect(page.locator('.page-skeleton[data-layout="rows"]')).toBeVisible();
+  // A trial click fails if the skeleton covers the header.
+  await page.locator("header").getByText("Log in").filter({ visible: true }).first().click({ trial: true });
+  await expect(page).toHaveURL(/\/players$/);
+  await expect(page.locator(".page-skeleton")).toHaveCount(0);
+  await expect(page.locator("h1").first()).toBeVisible();
+});
+
 test("the machine endpoints refuse a caller without credentials", async ({ request }) => {
   for (const name of ["security-alerts", "cleanup-unconfirmed", "cleanup-audit-logs"]) {
     expect((await request.get(`/api/cron/${name}`)).status(), name).toBeGreaterThanOrEqual(401);

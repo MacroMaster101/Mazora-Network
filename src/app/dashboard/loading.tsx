@@ -1,5 +1,5 @@
-import { RouteLoading } from "@/components/shared/route-loading";
+import { AccountContentSkeleton } from "@/components/shared/page-skeleton";
 
 export default function DashboardLoading() {
-  return <RouteLoading />;
+  return <AccountContentSkeleton />;
 }

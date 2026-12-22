@@ -13,6 +13,7 @@ export default async function SupportTicketPage() {
   return (
     <DiscordTicketGuide
       {...page}
+      showEmail
     />
   );
 }

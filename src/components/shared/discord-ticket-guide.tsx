@@ -4,6 +4,7 @@ import { site } from "@/lib/site";
 import { DiscordIcon } from "./icon";
 import { FloatingBrandLogo } from "./floating-brand-logo";
 import { PageHero } from "./page-hero";
+import { SupportEmailLine } from "./support-email-line";
 
 type DiscordTicketGuideProps = {
   eyebrow: string;
@@ -12,6 +13,8 @@ type DiscordTicketGuideProps = {
   ticketType: string;
   details: string[];
   privacyNote: string;
+  /** Also offer the support email, for players who cannot use Discord. */
+  showEmail?: boolean;
 };
 
 export function DiscordTicketGuide({
@@ -21,6 +24,7 @@ export function DiscordTicketGuide({
   ticketType,
   details,
   privacyNote,
+  showEmail = false,
 }: DiscordTicketGuideProps) {
   return (
     <>
@@ -95,6 +99,7 @@ export function DiscordTicketGuide({
               <p className="text-center text-xs leading-relaxed text-muted">
                 Already joined? Go straight to the ticket channel. Discord may ask you to log in before it opens.
               </p>
+              {showEmail && <SupportEmailLine />}
               <Link href="/support" className="inline-flex w-full items-center justify-center gap-1.5 text-sm font-bold text-accent-bright hover:underline">
                 Choose another support option <ArrowRight size={15} />
               </Link>

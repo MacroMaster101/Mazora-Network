@@ -2,19 +2,14 @@
 
 import Image from "next/image";
 import { usePathname } from "next/navigation";
-
-/** "/game-modes" -> "Loading game modes", "/" -> "Loading home". */
-function labelFor(pathname: string): string {
-  const segment = pathname.split("/").filter(Boolean)[0];
-  return `Loading ${segment ? segment.replace(/-/g, " ") : "home"}`;
-}
+import { loadingLabelFor } from "@/lib/loading-layout";
 
 /**
- * Route-level fallback shown while a page's server content streams in.
+ * The round logo loader, for full-screen pages without a site header (two-step
+ * codes, password reset, suspended accounts). Every other page gets a skeleton in
+ * its own shape: see page-skeleton.tsx.
  *
- * A centred logo rather than a skeleton: a skeleton imitates a layout it cannot
- * know, and against this site's detailed world artwork flat panels read as grey
- * clutter. The 250ms appearance delay lives in CSS, so quick navigations never
+ * The 250ms appearance delay lives in CSS, so quick navigations never
  * flash it and the loading layer never depends on hydration to look right.
  *
  * `tone="world"` uses theme-matched artwork for the public site, dashboard and
@@ -68,7 +63,7 @@ export function RouteLoading({
             className="route-loading-logo"
           />
         </div>
-        <p className="route-loading-title" aria-hidden="true">{labelFor(target)}</p>
+        <p className="route-loading-title" aria-hidden="true">{loadingLabelFor(target)}</p>
         <p className="route-loading-copy" aria-hidden="true">One moment…</p>
       </div>
     </div>

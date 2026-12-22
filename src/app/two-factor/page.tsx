@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { SupportEmailLink } from "@/components/shared/support-email-line";
 import { redirect } from "next/navigation";
 import { LogOut, ShieldCheck } from "lucide-react";
 import { getSession, getTwoFactorPendingUser, isEmailTwoFactorAllowed } from "@/lib/auth";
@@ -108,6 +109,7 @@ export default async function TwoFactorPage({ searchParams }: { searchParams: Pr
               {emailAvailable
                 ? "Can't use any of these? Ask Mazora staff on Discord to reset it."
                 : "No phone and no recovery codes? Ask Mazora staff on Discord to reset it."}
+              <SupportEmailLink before=" No Discord? Email " after="." />
             </p>
             <form action="/logout" method="post" className="mt-4 [@media(max-height:820px)]:mt-3">
               <button type="submit" className="btn btn-ghost btn-sm mx-auto">

@@ -1,4 +1,5 @@
 import Link from "@/components/ui/app-link";
+import { SupportEmailLink } from "@/components/shared/support-email-line";
 import { PageHero, Reveal, LegalToc, LegalMobileToc, LegalHeroIllustration } from "@/components/shared";
 import { site } from "@/lib/site";
 import { publicPageMetadata } from "@/lib/seo";
@@ -196,7 +197,7 @@ export default function RefundsPage() {
                   <a href={site.discord} target="_blank" rel="noreferrer" className="text-accent-bright font-semibold hover:underline">
                     Discord server
                   </a>{" "}
-                  with your Minecraft username, order reference, and reason for request. Never send passwords or full payment credentials. See also our <Link href="/terms" className="text-accent-bright hover:underline">Terms of Service</Link>.
+                  with your Minecraft username, order reference, and reason for request.<SupportEmailLink before=" You can also email " after="." /> Never send passwords or full payment credentials. See also our <Link href="/terms" className="text-accent-bright hover:underline">Terms of Service</Link>.
                 </p>
               </article>
             </div>

@@ -1,6 +1,7 @@
 /**
- * The public support address, shown where the site itself cannot help: the
- * error pages and the outage notice.
+ * The public support address, shown where the site itself cannot help (the
+ * error pages and the outage notice), in the footer, and wherever players are told
+ * to contact staff, for those who cannot use Discord.
  *
  * It comes from NEXT_PUBLIC_SUPPORT_EMAIL, never from source: this repository
  * is public. Unset or malformed, there is no address and callers hide the
@@ -27,4 +28,9 @@ export const supportEmail: string | null = parseSupportEmail(process.env.NEXT_PU
 export function supportMailto(email: string, incident?: string): string {
   const code = incident && /^[\w-]{1,64}$/.test(incident) ? ` (incident ${incident})` : "";
   return `mailto:${email}?subject=${encodeURIComponent(`Mazora site problem${code}`)}`;
+}
+
+/** The mailto link on the support pages, where nothing on the site has failed. */
+export function supportRequestMailto(email: string): string {
+  return `mailto:${email}?subject=${encodeURIComponent("Mazora support request")}`;
 }
