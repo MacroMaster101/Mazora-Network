@@ -1,5 +1,6 @@
 import { ActivityType, Client, Events, GatewayIntentBits, Routes } from "discord.js";
 import { createServer } from "node:http";
+import { requestPath } from "./health-path.js";
 import {
   isFatalLoginError,
   isMissingPrivilegedIntent,
@@ -459,7 +460,7 @@ const scheduleRotation = (delayMs: number): void => {
 };
 
 const healthServer = createServer((request, response) => {
-  const path = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`).pathname;
+  const path = requestPath(request.url);
 
   if ((request.method === "GET" || request.method === "HEAD") && (path === "/" || path === "/health")) {
     response.writeHead(200, {
