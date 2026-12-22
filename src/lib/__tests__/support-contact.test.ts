@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseSupportEmail, supportMailto } from "@/lib/support-contact";
+import { parseSupportEmail, supportMailto, supportRequestMailto } from "@/lib/support-contact";
 import { checkEnvironment } from "@/lib/env";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -57,6 +57,37 @@ describe("support contact", () => {
     const card = read("../../components/shared/global-error-card.tsx");
     assert.match(card, /supportMailto\(supportEmail, digest\)/);
     assert.doesNotMatch(card, /message|stack/);
+  });
+});
+
+describe("support pages", () => {
+  test("a support request does not claim the site is broken", () => {
+    assert.equal(supportRequestMailto("support@example.com"), "mailto:support@example.com?subject=Mazora%20support%20request");
+  });
+
+  test("the main, ticket and store help pages offer the address, hidden when unset", () => {
+    assert.match(read("../../components/shared/support-email-line.tsx"), /if \(!supportEmail\) return null;/);
+    assert.match(read("../../components/shared/discord-ticket-guide.tsx"), /\{showEmail && <SupportEmailLine \/>\}/);
+    assert.match(read("../../app/(site)/support/page.tsx"), /<SupportEmailLine /);
+    for (const page of ["ticket", "store-help"]) {
+      assert.match(read(`../../app/(site)/support/${page}/page.tsx`), /\bshowEmail\b/);
+    }
+  });
+});
+
+describe("other places that tell players to contact staff", () => {
+  test("the footer, legal pages and account screens offer the address", () => {
+    for (const path of [
+      "../../components/layout/site-footer.tsx",
+      "../../app/(site)/terms/page.tsx",
+      "../../app/(site)/privacy/page.tsx",
+      "../../app/(site)/refunds/page.tsx",
+      "../../app/account-suspended/page.tsx",
+      "../../app/two-factor/page.tsx",
+    ]) {
+      assert.match(read(path), /<SupportEmailLink /, path);
+    }
+    assert.equal(read("../../components/auth/auth-forms.tsx").match(/<SupportEmailLine /g)?.length, 2);
   });
 });
 
