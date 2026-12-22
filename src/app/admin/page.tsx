@@ -97,9 +97,9 @@ export default async function ControlRoom() {
         />
         <Metric
           label="Bedrock"
-          value={status.live && status.bedrock.online ? "Up" : "—"}
+          value={status.bedrock.online ? "Up" : "—"}
           detail={`${status.bedrock.address} : ${status.bedrock.port}`}
-          live={status.live && status.bedrock.online}
+          live={status.bedrock.online === true}
         />
       </div>
 

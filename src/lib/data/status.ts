@@ -20,7 +20,7 @@ function fallback(addresses: ServerAddresses): ServerStatus {
     uptime: "—",
     lastUpdate: new Date().toISOString(),
     java: { online: false, address: addresses.javaIp },
-    bedrock: { online: false, address: addresses.bedrockIp, port: addresses.bedrockPort },
+    bedrock: { online: null, address: addresses.bedrockIp, port: addresses.bedrockPort },
     live: false,
     stale: false,
     playerList: [],
@@ -135,7 +135,8 @@ async function fetchStatusFrom(url: string, addresses: ServerAddresses): Promise
       uptime: "—",
       lastUpdate: new Date().toISOString(),
       java: { online: data.online ?? true, address: addresses.javaIp },
-      bedrock: { online: data.online ?? true, address: addresses.bedrockIp, port: addresses.bedrockPort },
+      // Filled in from its own check by fetchServerStatus.
+      bedrock: { online: null, address: addresses.bedrockIp, port: addresses.bedrockPort },
       live: true,
       stale: false,
       playerList: parsePlayerSample(data.players),
@@ -173,6 +174,35 @@ async function currentAddresses(): Promise<ServerAddresses> {
   }
 }
 
+/**
+ * Whether the Bedrock address answers, asked separately because Java and Bedrock
+ * can be up or down independently. Like Java, any positive answer wins and
+ * "offline" needs a provider to say so; null means none of them could tell.
+ */
+export async function fetchBedrockOnline(addresses: Pick<ServerAddresses, "bedrockIp" | "bedrockPort">): Promise<boolean | null> {
+  const address = encodeURIComponent(`${addresses.bedrockIp}:${addresses.bedrockPort}`);
+  const answers = await Promise.all(
+    [
+      `https://api.mcsrvstat.us/bedrock/3/${address}`,
+      `https://api.mcstatus.io/v2/status/bedrock/${address}`,
+    ].map(async (url) => {
+      try {
+        const res = await fetchWithDeadline(
+          url,
+          { headers: { "User-Agent": "MazoraNetworkWebsite/1.0" }, cache: "no-store" },
+          UPSTREAM_TIMEOUT_MS,
+        );
+        if (!res?.ok) return null;
+        const { online } = (await res.json()) as UpstreamShape;
+        return typeof online === "boolean" ? { online } : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return selectPreferredStatus(answers)?.online ?? null;
+}
+
 async function fetchServerStatus(): Promise<ServerStatus> {
   // The address from Site Settings, so the live check follows a changed IP.
   const addresses = await currentAddresses();
@@ -188,8 +218,12 @@ async function fetchServerStatus(): Promise<ServerStatus> {
   // same server successfully. Query the de-duplicated providers together and
   // prefer any positive result. Only report offline when every responding
   // provider agrees that no online server was found.
-  const statuses = await Promise.all(urls.map((url) => fetchStatusFrom(url, addresses)));
-  return selectPreferredStatus(statuses) ?? fallback(addresses);
+  const [statuses, bedrockOnline] = await Promise.all([
+    Promise.all(urls.map((url) => fetchStatusFrom(url, addresses))),
+    fetchBedrockOnline(addresses),
+  ]);
+  const status = selectPreferredStatus(statuses) ?? fallback(addresses);
+  return { ...status, bedrock: { ...status.bedrock, online: bedrockOnline } };
 }
 
 export function selectPreferredStatus<T extends { online: boolean }>(statuses: Array<T | null>): T | null {
@@ -232,7 +266,9 @@ export async function getServerStatus(): Promise<ServerStatus> {
       lastKnownStatus = freshValue;
       cacheMs = LIVE_CACHE_MS;
     } else if (lastKnownStatus) {
-      value = { ...lastKnownStatus, stale: true };
+      // Bedrock has its own check, so its fresh answer still counts.
+      const bedrock = freshValue.bedrock.online === null ? lastKnownStatus.bedrock : freshValue.bedrock;
+      value = { ...lastKnownStatus, bedrock, stale: true };
       cacheMs = STALE_RETRY_MS;
     }
 

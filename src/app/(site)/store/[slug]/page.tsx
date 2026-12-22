@@ -1,3 +1,4 @@
+import { metaDescription, plainDescription } from "@/lib/meta-description";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Check, Clock3, ShieldCheck } from "lucide-react";
@@ -31,20 +32,21 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   const { slug } = await params;
   const product = await getProduct(slug);
   if (!product) return { title: "Product not found", robots: { index: false, follow: false } };
+  const description = metaDescription(product.description);
   return {
     title: product.name,
-    description: product.description,
+    description,
     alternates: { canonical: `/store/${product.slug}` },
     openGraph: {
       title: product.name,
-      description: product.description,
+      description,
       url: `/store/${product.slug}`,
       images: [{ url: storeArtFor(product), alt: `${product.name} product artwork` }],
     },
     twitter: {
       card: "summary_large_image",
       title: product.name,
-      description: product.description,
+      description,
       images: [storeArtFor(product)],
     },
   };
@@ -92,7 +94,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
           productSchema({
             slug: product.slug,
             name: product.name,
-            description: product.description,
+            description: plainDescription(product.description),
             imageUrl: storeArtFor(product),
             price: discountedPrice ?? currentPrice,
           }),

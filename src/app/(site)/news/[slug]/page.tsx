@@ -1,3 +1,4 @@
+import { metaDescription, plainDescription } from "@/lib/meta-description";
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "@/components/ui/app-link";
@@ -29,16 +30,17 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   // only signal a crawler saw if the notFound() render were ever cached.
   if (!article) return { title: "Article not found", robots: { index: false, follow: false } };
 
+  const description = metaDescription(article.excerpt);
   return {
     title: article.title,
-    description: article.excerpt,
+    description,
     // Explicit rather than inherited: /news/[slug] is the one route where the
     // canonical must name the article, and relying on the layout default here
     // would silently break if the article were ever reachable by a second path.
     alternates: { canonical: `/news/${article.slug}` },
     openGraph: {
       title: article.title,
-      description: article.excerpt,
+      description,
       type: "article",
       url: absoluteUrl(`/news/${article.slug}`),
       authors: [article.author],
@@ -51,7 +53,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     twitter: {
       card: "summary_large_image",
       title: article.title,
-      description: article.excerpt,
+      description,
       images: [article.featuredImage ?? "/images/og-default.webp"],
     },
   };
@@ -74,7 +76,7 @@ export default async function ArticlePage({ params }: { params: Promise<{ slug: 
           newsArticleSchema({
             slug: article.slug,
             title: article.title,
-            description: article.excerpt,
+            description: plainDescription(article.excerpt),
             publishedAt: article.date,
             imageUrl: article.featuredImage
               ? // Already absolute when it comes from Supabase storage or Discord.
