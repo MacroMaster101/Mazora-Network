@@ -84,6 +84,22 @@ test("the alert queue and role changes in progress are closed to everyone, staff
   );
 });
 
+test("published news is readable, but not who wrote it or their rank", async () => {
+  await sql`insert into public.news_articles (title, slug, content, status, publisher_mode, author_id, author_name, author_role, discord_author, discord_author_role)
+    values ('Update', ${`access-${alex}`}, 'Text', 'published', 'team', ${owner}, 'StaffAlex', 'Administrator', 'StaffAlex', 'Administrator')`;
+  const open = "id, title, slug, excerpt, content, featured_image, category, status, published_at, created_at, updated_at, source, publisher_mode, team_avatar_url, read_time_minutes";
+  const closed = [
+    "author_id", "author_name", "author_role", "author_avatar_url",
+    "discord_message_id", "discord_author", "discord_author_role", "discord_author_avatar_url",
+  ];
+  for (const who of [null, alex]) {
+    assert.equal(await as(who, `select ${open} from public.news_articles where slug = 'access-${alex}'`), 1);
+    for (const column of [...closed, "*"]) {
+      assert.equal(await as(who, `select ${column} from public.news_articles`), "denied", column);
+    }
+  }
+});
+
 test("nobody can give themselves a role or place an order around the site", async () => {
   for (const who of [null, alex, owner]) {
     assert.equal(await as(who, `update public.profiles set role = 'owner' where user_id = '${alex}'`), "denied");
