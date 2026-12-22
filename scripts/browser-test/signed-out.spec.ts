@@ -58,6 +58,36 @@ test("a saved cart survives a reload, and a visitor cannot send it as an order",
   await expect(page.locator('form.store-request-form button[type="submit"]:enabled')).toHaveCount(0);
 });
 
+test("the cart takes keyboard focus, keeps it, and gives it back", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("mz_cart", JSON.stringify([{ slug: "made-up-rank", name: "Made-up rank", price: 5, accent: "emerald", qty: 2 }]));
+  });
+  await page.goto("/store");
+  const opener = page.getByRole("button", { name: /^Open cart with 2 items/ }).first();
+  await opener.focus();
+  await page.keyboard.press("Enter");
+
+  const drawer = page.getByRole("dialog", { name: /cart/i });
+  const close = drawer.getByRole("button", { name: "Close cart" });
+  await expect(close).toBeFocused();
+  await expect(drawer.getByRole("link", { name: "Made-up rank" })).toHaveCount(1);
+
+  const focusInside = () => drawer.evaluate((element) => element.contains(document.activeElement));
+  await page.keyboard.press("Shift+Tab");
+  expect(await focusInside()).toBe(true);
+  await expect(close).not.toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  for (let i = 0; i < 12; i += 1) {
+    await page.keyboard.press("Tab");
+    expect(await focusInside()).toBe(true);
+  }
+
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
+
 test("the machine endpoints refuse a caller without credentials", async ({ request }) => {
   for (const name of ["security-alerts", "cleanup-unconfirmed", "cleanup-audit-logs"]) {
     expect((await request.get(`/api/cron/${name}`)).status(), name).toBeGreaterThanOrEqual(401);
