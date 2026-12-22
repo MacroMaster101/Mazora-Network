@@ -1,5 +1,5 @@
 import { publicPageMetadata } from "@/lib/seo";
-import { Activity, Signal, Server, Clock, Gauge } from "lucide-react";
+import { Activity, Signal, Server, Gauge } from "lucide-react";
 import { getServerStatus } from "@/lib/data/status";
 import { getSiteGeneralSettings } from "@/lib/data/site-settings";
 import { site } from "@/lib/site";
@@ -100,7 +100,7 @@ export default async function StatusPage() {
             <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
               <CopyIpButton ip={`${activeBedrockIp}:${activeBedrockPort}`} variant="inline" />
               <span className={`inline-flex items-center gap-2 text-sm ${status.bedrock.online ? "text-success" : "text-muted"}`}>
-                <span className={status.bedrock.online ? "dot" : "dot dot-off"} /> <span data-page-field={status.bedrock.online ? "reachableLabel" : status.live ? "offlineLabel" : "unknownLabel"}>{status.bedrock.online ? copy.reachableLabel : status.live ? copy.offlineLabel : copy.unknownLabel}</span>
+                <span className={status.bedrock.online ? "dot" : "dot dot-off"} /> <span data-page-field={status.bedrock.online ? "reachableLabel" : status.bedrock.online === false ? "offlineLabel" : "unknownLabel"}>{status.bedrock.online ? copy.reachableLabel : status.bedrock.online === false ? copy.offlineLabel : copy.unknownLabel}</span>
               </span>
             </div>
           </Reveal>
@@ -112,25 +112,6 @@ export default async function StatusPage() {
             <p className="telemetry mt-2 text-muted">{status.motd}</p>
           </Reveal>
         )}
-
-        {/* History — illustrative until a status history store is connected */}
-        <Reveal className="panel mt-4 p-6">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display font-bold" data-page-field="historyTitle">{copy.historyTitle}</h3>
-            <span className="chip">
-              <Clock size={13} /> <span data-page-field="historyPeriod">{copy.historyPeriod}</span>
-            </span>
-          </div>
-          <div className="mt-4 flex items-end gap-1" aria-hidden>
-            {Array.from({ length: 48 }).map((_, i) => {
-              const h = 40 + Math.round(Math.sin(i / 3) * 12 + (i % 5) * 4);
-              return <div key={i} className="flex-1 rounded-t bg-accent/30" style={{ height: `${h}px` }} />;
-            })}
-          </div>
-          <p className="mt-3 text-xs text-muted" data-page-field="historyBody">
-            {copy.historyBody}
-          </p>
-        </Reveal>
       </section>
     </>
   );

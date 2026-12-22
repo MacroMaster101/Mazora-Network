@@ -25,6 +25,15 @@ import { StoreArtwork } from "./store-artwork";
 /** Slide-out duration; mirrors .cart-drawer-layer .cart-drawer in globals.css. */
 const CLOSE_MS = 320;
 
+const focusableSelector = [
+  "a[href]:not([tabindex='-1'])",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1'])",
+].join(",");
+
 export function CartDrawer({ requestsConfigured }: { requestsConfigured: boolean }) {
   const {
     isOpen,
@@ -42,6 +51,7 @@ export function CartDrawer({ requestsConfigured }: { requestsConfigured: boolean
   const [appliedCode, setAppliedCode] = useState<CreatorCodePreviewResult | null>(null);
   const [orderCompleted, setOrderCompleted] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLElement>(null);
   const pathname = usePathname();
   const isStoreRoute = pathname.startsWith("/store");
 
@@ -107,10 +117,29 @@ export function CartDrawer({ requestsConfigured }: { requestsConfigured: boolean
 
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    closeRef.current?.focus();
 
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") closeCart();
+      if (event.key === "Escape") {
+        closeCart();
+        return;
+      }
+      if (event.key !== "Tab" || !dialogRef.current) return;
+
+      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(focusableSelector));
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      // Focus falls back to the page when the focused control goes away, such
+      // as a removed item or the button that moved on to the next step.
+      const outside = !dialogRef.current.contains(active);
+      if (event.shiftKey && (outside || active === first)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (outside || active === last)) {
+        event.preventDefault();
+        first.focus();
+      }
     }
 
     window.addEventListener("keydown", onKeyDown);
@@ -120,6 +149,15 @@ export function CartDrawer({ requestsConfigured }: { requestsConfigured: boolean
     };
   }, [isOpen, closeCart]);
 
+  // Waits for `mounted`: on the render that opens the cart the drawer is not in
+  // the page yet, so there is no button to focus. Closing returns focus to
+  // whatever opened the cart.
+  useEffect(() => {
+    if (!isOpen || !mounted) return;
+    const opener = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+    return () => opener?.focus();
+  }, [isOpen, mounted]);
 
   useEffect(() => {
     if (!isStoreRoute && isOpen) closeCart();
@@ -136,6 +174,7 @@ export function CartDrawer({ requestsConfigured }: { requestsConfigured: boolean
       />
 
       <aside
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="cart-drawer-title"
@@ -226,9 +265,12 @@ export function CartDrawer({ requestsConfigured }: { requestsConfigured: boolean
                       key={item.slug}
                       className="cart-item group grid grid-cols-[5.25rem_minmax(0,1fr)_auto] gap-3 rounded-2xl p-3 transition"
                     >
+                      {/* The name beside it is the same link, so this one is for pointers only. */}
                       <Link
                         href={`/store/${item.slug}`}
                         onClick={closeCart}
+                        aria-hidden="true"
+                        tabIndex={-1}
                         className="cart-item-art relative aspect-square overflow-hidden rounded-xl"
                       >
                         <StoreArtwork

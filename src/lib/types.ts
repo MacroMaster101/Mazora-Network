@@ -379,7 +379,8 @@ export interface ServerStatus {
   uptime: string;
   lastUpdate: string; // ISO
   java: { online: boolean; address: string };
-  bedrock: { online: boolean; address: string; port: string };
+  /** Checked separately from Java. `online` is null when no provider could say. */
+  bedrock: { online: boolean | null; address: string; port: string };
   /** true only when a real status API is configured */
   live: boolean;
   /** The most recent successful reading is being served while providers recover. */
